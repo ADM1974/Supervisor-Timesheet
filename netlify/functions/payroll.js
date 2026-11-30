@@ -437,6 +437,67 @@ exports.handler = async (event) => {
       });
     }
 
+    // ---- hours dashboard: approved hours per pay week, with overtime (hours over a
+    // worker's contract hours in the week). { site:'All'|name, weeks:N (4..26) }
+    if (action === 'trends') {
+      const all = String(data.site || 'All').trim() === 'All' || !data.site;
+      if (!all) siteOk();
+      const n = Math.min(26, Math.max(4, Math.round(Number(data.weeks) || 12)));
+      const chosen = all ? sites : sites.filter(s => s.name === site);
+      if (!chosen.length) return reply(200, { ok: true, site: 'All', weeks: n, series: [], totals: { hours: 0, overtime: 0, people: 0 } });
+
+      // One pay-week window per site, back = 1..n (skip the still-running current week).
+      const windows = [];
+      for (const s of chosen) for (let b = 1; b <= n; b++) windows.push({ site: s.name, ...S.weekForClose(s.closeDayIndex, b) });
+      const lo = windows.map(w => w.weekStart).sort()[0];
+      const hi = windows.map(w => w.weekEnd).sort().pop();
+      const [rows, contracts] = await Promise.all([rowsBetween(token, lo, hi), S.getContractHours(token)]);
+
+      // Bucket by pay-week (sites that share a close day line up); sum approved hours
+      // per person across sites, so overtime is judged on the person's whole week.
+      const buckets = new Map();
+      for (const w of windows) {
+        const key = w.weekStart + '|' + w.weekEnd;
+        let b = buckets.get(key); if (!b) { b = { weekStart: w.weekStart, weekEnd: w.weekEnd, people: new Map() }; buckets.set(key, b); }
+        for (const it of rows) {
+          const f = it.fields || {}; const d = dayOf(f);
+          if (d < w.weekStart || d > w.weekEnd || String(f.Site || '').trim() !== w.site) continue;
+          if (f.Status !== 'Approved' || isAllow(f)) continue;
+          const nm = String(f.Title || '').trim(); if (!nm) continue;
+          const k = nm.toLowerCase();
+          const cur = b.people.get(k) || { name: nm, hours: 0, sites: new Set() };
+          cur.hours += Number(f.Hours) || 0; cur.sites.add(String(f.Site || '').trim());
+          b.people.set(k, cur);
+        }
+      }
+
+      const series = [...buckets.values()].sort((a, b) => a.weekStart.localeCompare(b.weekStart)).map(b => {
+        let hours = 0, overtime = 0; const otPeople = [];
+        for (const p of b.people.values()) {
+          const c = contracts[p.name.toLowerCase()] || 0;
+          const ot = c ? Math.max(0, p.hours - c) : 0;
+          hours += p.hours; overtime += ot;
+          if (ot > 0) otPeople.push({ name: p.name, hours: r2(p.hours), contract: c, overtime: r2(ot), sites: [...p.sites] });
+        }
+        otPeople.sort((a, b) => b.overtime - a.overtime);
+        return {
+          weekStart: b.weekStart, weekEnd: b.weekEnd,
+          hours: r2(hours), overtime: r2(overtime), ordinary: r2(hours - overtime),
+          headcount: b.people.size, otCount: otPeople.length, otPeople,
+        };
+      });
+
+      return reply(200, {
+        ok: true, site: all ? 'All' : site, weeks: n, series,
+        sites: sites.map(s => s.name), contractsKnown: Object.keys(contracts).length,
+        totals: {
+          hours: r2(series.reduce((t, w) => t + w.hours, 0)),
+          overtime: r2(series.reduce((t, w) => t + w.overtime, 0)),
+          people: new Set(series.flatMap(w => w.otPeople.map(p => p.name.toLowerCase()))).size,
+        },
+      });
+    }
+
     siteOk();
 
     // ---- one site's week ----

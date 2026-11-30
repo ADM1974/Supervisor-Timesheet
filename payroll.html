@@ -60,6 +60,32 @@
   .tile .l{font-size:12px;color:var(--muted);}
   .tile .v{font-size:23px;font-weight:600;margin:3px 0 0;}
   .tile .bar{margin-top:9px;}
+  .tile .v small{font-size:13px;font-weight:600;color:var(--muted);margin-left:4px;}
+  .tile.ot .v{color:var(--amber);}
+  /* hours dashboard */
+  .otkey{display:inline-flex;align-items:center;gap:5px;font-weight:600;color:var(--amber);}
+  .otkey i{width:11px;height:11px;border-radius:3px;background:var(--amber);display:inline-block;}
+  .chartcard{background:#fff;border:1px solid var(--line);border-radius:12px;padding:18px 16px 12px;margin:16px 0;overflow-x:auto;}
+  .chart{display:block;width:100%;min-width:560px;}
+  .chart .grid line{stroke:var(--line);stroke-width:1;}
+  .chart .ord{fill:var(--brand);}
+  .chart .ot{fill:#d98514;}
+  .chart .bg:hover .ord{fill:var(--brand-dark);}
+  .chart .bg:hover .ot{fill:#b4660a;}
+  .chart text{fill:var(--muted);font-size:11px;font-family:'Segoe UI',system-ui,sans-serif;}
+  .chart text.val{fill:var(--ink);font-weight:700;font-size:11px;}
+  .chart text.otv{fill:var(--amber);font-weight:700;}
+  .htable th.ot,.htable td.ot{color:var(--amber);}
+  .htable tr.wk{cursor:pointer;}
+  .htable tr.wk:hover td{background:#f7f9fd;}
+  .htable tr.wk td:first-child{font-weight:600;}
+  .htable .drill td{background:#fbfcfe;padding:0;}
+  .htable .drill .inner{padding:10px 14px;}
+  .htable .drill table{width:auto;min-width:340px;}
+  .htable .drill th,.htable .drill td{border:0;padding:3px 14px 3px 0;font-size:12.5px;}
+  .htable tr.none td{color:var(--muted);}
+  .verbadge{position:fixed;left:calc(env(safe-area-inset-left) + 14px);bottom:calc(env(safe-area-inset-bottom) + 14px);z-index:40;background:rgba(31,35,41,.62);color:#fff;font-size:10px;line-height:1;padding:4px 7px;border-radius:10px;letter-spacing:.3px;pointer-events:none;}
+  @media print{.verbadge{display:none;}}
   .banner{border-radius:10px;padding:10px 14px;font-size:13.5px;margin:12px 0 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap;}
   .banner.ok{background:var(--green-bg);color:var(--green);}
   .banner.warn{background:var(--amber-bg);color:var(--amber);}
@@ -213,6 +239,7 @@
 <div class="wrap hidden" id="app">
   <div class="tabs">
     <button id="tabWeeks" class="on" onclick="goHome()">Pay weeks</button>
+    <button id="tabHours" onclick="goHours()">Hours</button>
     <button id="tabEmp" onclick="goEmp()">Employees</button>
   </div>
   <!-- home: every site's pay week -->
@@ -228,6 +255,22 @@
       <button class="btn" onclick="loadHome()">↻ Refresh</button>
     </div>
     <div class="grid" id="siteCards"><div class="meta">Loading…</div></div>
+  </div>
+
+  <!-- hours dashboard: approved hours per week, overtime highlighted -->
+  <div id="hours" class="hidden">
+    <div class="head">
+      <div class="grow"><h1>Hours worked</h1><div class="meta">Approved hours per pay week. <span class="otkey"><i></i>Overtime</span> = hours over a worker's contract hours in the week.</div></div>
+      <select id="hrsSite" onchange="loadHours()" title="Site"></select>
+      <select id="hrsWeeks" onchange="loadHours()" title="How many weeks">
+        <option value="8">Last 8 weeks</option>
+        <option value="12" selected>Last 12 weeks</option>
+        <option value="16">Last 16 weeks</option>
+        <option value="26">Last 26 weeks</option>
+      </select>
+      <button class="btn noprint" onclick="loadHours()">↻ Refresh</button>
+    </div>
+    <div id="hoursBody"><div class="meta" style="margin-top:20px">Loading…</div></div>
   </div>
 
   <!-- one site's week -->
@@ -279,14 +322,17 @@
   </div>
 </div>
 <div id="toast"></div>
+<div class="verbadge" id="verbadge"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.27.0/lib/msal-browser.min.js"></script>
 <script src="config.js"></script>
 <script>
-const APP_VERSION='1.4';
+const APP_VERSION='1.5';
+document.getElementById('verbadge').textContent='v'+APP_VERSION;
 const SCOPES=['openid','profile','email'];
 const IN_FRAME=(()=>{ try{ return window.self!==window.top; }catch(_){ return true; } })();
 let msalInstance=null, account=null, ME=null, WEEK=null, OPEN=new Set(), EDIT=null, FILTER='all', QUERY='', BUSY=false, VIEW='people', INCL_WAIT=false;
+let HRS=null, HROPEN=new Set();
 
 function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove('show'),3200);}
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
@@ -381,8 +427,9 @@ window.addEventListener('hashchange',()=>{
 
 /* ---------- home ---------- */
 function showView(v){
-  for(const id of ['home','week','emp']) document.getElementById(id).classList.toggle('hidden',id!==v);
-  document.getElementById('tabWeeks').classList.toggle('on',v!=='emp');
+  for(const id of ['home','week','emp','hours']) document.getElementById(id).classList.toggle('hidden',id!==v);
+  document.getElementById('tabWeeks').classList.toggle('on',v==='home'||v==='week');
+  document.getElementById('tabHours').classList.toggle('on',v==='hours');
   document.getElementById('tabEmp').classList.toggle('on',v==='emp');
 }
 function goHome(){ if(!leaveEdits()) return; if(location.hash) history.pushState(null,'',location.pathname+location.search); showHome(); }
@@ -412,6 +459,82 @@ async function loadHome(){
     }).join('');
   }catch(e){ box.innerHTML=`<div class="err">${esc(e.message)}</div>`; }
 }
+
+/* ---------- hours dashboard ---------- */
+function goHours(){ if(!leaveEdits()) return; if(location.hash) history.pushState(null,'',location.pathname+location.search); showHours(); }
+function showHours(){
+  showView('hours'); WEEK=null; EDIT=null;
+  const sel=document.getElementById('hrsSite');
+  if(!sel.options.length) sel.innerHTML='<option value="All">All sites</option>'+ME.sites.map(s=>`<option>${esc(s.name)}</option>`).join('');
+  loadHours();
+}
+async function loadHours(){
+  const box=document.getElementById('hoursBody');
+  const site=document.getElementById('hrsSite').value||'All';
+  const weeks=+document.getElementById('hrsWeeks').value||12;
+  box.innerHTML='<div class="meta" style="margin-top:20px">Loading…</div>';
+  try{
+    HRS=await api({action:'trends',site,weeks}); HROPEN=new Set();
+    renderHours();
+  }catch(e){ box.innerHTML=`<div class="err">${esc(e.message)}</div>`; }
+}
+function renderHours(){
+  const r=HRS, box=document.getElementById('hoursBody');
+  const s=r.series||[];
+  if(!s.length){ box.innerHTML='<div class="card empty" style="margin-top:16px">No approved hours in this range yet.</div>'; return; }
+  const t=r.totals, pct=t.hours?Math.round(t.overtime/t.hours*100):0;
+  const avg=s.length?t.hours/s.length:0;
+  const last=s[s.length-1];
+  const tiles=`<div class="tiles">
+    <div class="tile"><div class="l">Total approved hours</div><div class="v">${fmtHr(t.hours)}<small>over ${s.length} wk</small></div></div>
+    <div class="tile ot"><div class="l">Overtime hours</div><div class="v">${fmtHr(t.overtime)}<small>${pct}%</small></div></div>
+    <div class="tile"><div class="l">Avg hours / week</div><div class="v">${fmtHr(avg)}</div></div>
+    <div class="tile ot"><div class="l">People in overtime</div><div class="v">${t.people||0}</div></div>
+  </div>`;
+  box.innerHTML=tiles+`<div class="chartcard">${hoursChart(s)}</div>`+`<div id="hrsTable">${hoursTable(s)}</div>`
+    +`<div class="meta" style="margin-top:8px">Only <b>approved</b> hours are counted, by pay week (the current, unfinished week is left out). Overtime is a worker's hours above their contract hours that week${r.contractsKnown?'':' — no contract hours are set in the Workers list yet, so overtime shows as zero'}. Click a week to see who went into overtime.</div>`;
+}
+function hoursChart(s){
+  const W=Math.max(560,s.length*64+70), H=260, padL=46, padB=40, padT=16, padR=12;
+  const plotW=W-padL-padR, plotH=H-padT-padB;
+  const max=Math.max(1,...s.map(w=>w.hours));
+  const step=max<=50?10:max<=120?20:max<=300?50:max<=600?100:200;
+  const top=Math.ceil(max/step)*step;
+  const y=v=>padT+plotH-(v/top)*plotH;
+  const bw=Math.min(44,plotW/s.length*0.62), gap=plotW/s.length;
+  let grid='',bars='';
+  for(let g=0;g<=top;g+=step){ const yy=y(g); grid+=`<line x1="${padL}" y1="${yy}" x2="${W-padR}" y2="${yy}"/><text x="${padL-8}" y="${yy+3.5}" text-anchor="end">${g}</text>`; }
+  s.forEach((w,i)=>{
+    const cx=padL+gap*i+gap/2, x=cx-bw/2;
+    const yOrd=y(w.ordinary), yTop=y(w.hours);
+    const ordH=padT+plotH-yOrd, otH=yOrd-yTop;
+    bars+=`<g class="bg">`;
+    bars+=`<rect class="ord" x="${x}" y="${yOrd}" width="${bw}" height="${Math.max(0,ordH)}" rx="2"><title>${esc(wkTip(w))}</title></rect>`;
+    if(w.overtime>0) bars+=`<rect class="ot" x="${x}" y="${yTop}" width="${bw}" height="${Math.max(0,otH)}" rx="2"><title>${esc(wkTip(w))}</title></rect>`;
+    if(w.hours>0) bars+=`<text class="val" x="${cx}" y="${yTop-5}" text-anchor="middle">${fmtHr(w.hours)}</text>`;
+    if(w.overtime>0) bars+=`<text class="otv" x="${cx}" y="${yTop-18}" text-anchor="middle">+${fmtHr(w.overtime)}</text>`;
+    bars+=`<text x="${cx}" y="${H-padB+15}" text-anchor="middle">${esc(chartDate(w.weekEnd))}</text>`;
+    bars+=`</g>`;
+  });
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Approved hours per week"><g class="grid">${grid}</g>${bars}</svg>`;
+}
+function wkTip(w){ return `${weekLabel(w.weekStart,w.weekEnd)} — ${fmtHr(w.hours)} h`+(w.overtime>0?`, ${fmtHr(w.overtime)} h overtime (${w.otCount} ${w.otCount===1?'person':'people'})`:'')+`, ${w.headcount} on site`; }
+function chartDate(d){ return new Date(d+'T00:00:00Z').toLocaleDateString('en-AU',{day:'numeric',month:'short',timeZone:'UTC'}); }
+function hoursTable(s){
+  let h=`<div class="tablewrap"><table class="htable"><thead><tr><th>Pay week</th><th class="num">Hours</th><th class="num ot">Overtime</th><th class="num">People in OT</th><th class="num">On site</th></tr></thead><tbody>`;
+  s.slice().reverse().forEach(w=>{
+    const open=HROPEN.has(w.weekStart);
+    h+=`<tr class="wk" onclick="toggleHrWeek(${js(w.weekStart)})"><td>${open?'▾ ':'▸ '}${esc(weekLabel(w.weekStart,w.weekEnd))}</td><td class="num">${fmtHr(w.hours)}</td><td class="num ot">${w.overtime>0?fmtHr(w.overtime):'—'}</td><td class="num">${w.otCount||'—'}</td><td class="num">${w.headcount}</td></tr>`;
+    if(open){
+      const inner=w.otPeople.length
+        ? `<table><thead><tr><th>Name</th><th class="num">Worked</th><th class="num">Contract</th><th class="num ot">Overtime</th></tr></thead><tbody>${w.otPeople.map(p=>`<tr><td>${esc(p.name)}</td><td class="num">${fmtHr(p.hours)}</td><td class="num">${fmtHr(p.contract)}</td><td class="num ot">+${fmtHr(p.overtime)}</td></tr>`).join('')}</tbody></table>`
+        : `<div class="meta">No overtime this week — everyone was within their contract hours.</div>`;
+      h+=`<tr class="drill"><td colspan="5"><div class="inner">${inner}</div></td></tr>`;
+    }
+  });
+  return h+'</tbody></table></div>';
+}
+function toggleHrWeek(ws){ if(HROPEN.has(ws)) HROPEN.delete(ws); else HROPEN.add(ws); document.getElementById('hrsTable').innerHTML=hoursTable(HRS.series); }
 
 /* ---------- one site's week ---------- */
 function siteWeeks(site){ return ((ME.sites.find(s=>s.name===site)||{}).weeks)||[]; }
