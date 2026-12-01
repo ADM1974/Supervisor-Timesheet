@@ -587,7 +587,6 @@ exports.handler = async (event) => {
       const editable = id => {
         const it = byId.get(String(id)); const f = (it && it.fields) || {};
         if (!it) return 'That line is no longer in this week — reload.';
-        if (PROC_RE.test(String(f.Notes || ''))) return 'This week is marked processed — reopen it first.';
         return '';
       };
       for (const id of [...Object.keys(edits), ...removed]) { const why = editable(id); if (why) return reply(400, { ok: false, error: why }); }

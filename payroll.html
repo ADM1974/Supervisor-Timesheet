@@ -327,7 +327,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.27.0/lib/msal-browser.min.js"></script>
 <script src="config.js"></script>
 <script>
-const APP_VERSION='1.6';
+const APP_VERSION='1.7';
 document.getElementById('verbadge').textContent='v'+APP_VERSION;
 const SCOPES=['openid','profile','email'];
 const IN_FRAME=(()=>{ try{ return window.self!==window.top; }catch(_){ return true; } })();
@@ -752,7 +752,7 @@ function togglePerson(key){
   renderPeople();
 }
 function editFor(key){ if(!EDIT||EDIT.key!==key){ if(dirty()) return null; EDIT=blankEdit(key); } return EDIT; }
-function canEdit(l){ return !l.processed; }                       // payroll admins can change any line (waiting, sent back or approved) until it's processed
+function canEdit(l){ return true; }                               // payroll admins can change any line: waiting, sent back, approved or processed
 function canSendBack(l){ return l.status==='Approved'&&!l.processed; }
 function detailHtml(p){
   const days=weekDays(), E=(EDIT&&EDIT.key===p.key)?EDIT:blankEdit(p.key);
@@ -804,7 +804,7 @@ function detailHtml(p){
         <button class="btn small" onclick="sendBackDays(${js(p.key)})">↩ Send back</button>
       </div>
       <div class="meta" style="margin-top:4px">The worker sees those days as sent back with your reason, changes them and saves again. Then approve them as usual.</div>`;
-  }else if(p.lines.length&&personState(p).all) h+='<div class="meta" style="margin-top:10px">All processed. Untick a line (or click ✓ Processed) to change it.</div>';
+  }
   if(p.log.length) h+=`<div class="log"><b>History</b>${p.log.map(x=>`<div>${esc(x)}</div>`).join('')}</div>`;
   return h;
 }

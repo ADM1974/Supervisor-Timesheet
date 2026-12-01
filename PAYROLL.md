@@ -23,7 +23,7 @@
   - remove a line;
   - add a line of hours or an allowance on any day of the week.
 
-  Write a reason, then **Save changes**. Each change is stamped on the line's Notes as "Payroll changed … (by you on date — reason)" and listed under **Payroll changes** for that person. A removed line is noted on the person's other lines. You can change any line that isn't processed: waiting, sent back or approved. A changed line keeps its status (a waiting line still needs the supervisor's approval). Lines you add are approved. Processed lines are locked until you untick them or reopen the week. **Send back** still works on approved days only.
+  Write a reason, then **Save changes**. Each change is stamped on the line's Notes as "Payroll changed … (by you on date — reason)" and listed under **Payroll changes** for that person. A removed line is noted on the person's other lines. You can change any line: waiting, sent back, approved or processed. A changed line keeps its status (a waiting line still needs the supervisor's approval; a processed line stays processed, with the change noted). Lines you add are approved. **Send back** still works on approved days only.
 - **See what allowances to pay (Allowances view).** In a site's week, switch from **People** to **Allowances**. You get:
   - a card for each allowance with the site's total, coloured by kind:
     - **per shift / day**: daily allowances from the Allowances list, e.g. Night Shift, Weekend, Public holiday;
