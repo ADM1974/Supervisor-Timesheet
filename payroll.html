@@ -327,7 +327,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.27.0/lib/msal-browser.min.js"></script>
 <script src="config.js"></script>
 <script>
-const APP_VERSION='1.5';
+const APP_VERSION='1.6';
 document.getElementById('verbadge').textContent='v'+APP_VERSION;
 const SCOPES=['openid','profile','email'];
 const IN_FRAME=(()=>{ try{ return window.self!==window.top; }catch(_){ return true; } })();
@@ -752,7 +752,8 @@ function togglePerson(key){
   renderPeople();
 }
 function editFor(key){ if(!EDIT||EDIT.key!==key){ if(dirty()) return null; EDIT=blankEdit(key); } return EDIT; }
-function canEdit(l){ return l.status==='Approved'&&!l.processed; }
+function canEdit(l){ return !l.processed; }                       // payroll admins can change any line (waiting, sent back or approved) until it's processed
+function canSendBack(l){ return l.status==='Approved'&&!l.processed; }
 function detailHtml(p){
   const days=weekDays(), E=(EDIT&&EDIT.key===p.key)?EDIT:blankEdit(p.key);
   const statusOf=l=>l.status==='Approved'?(l.processed?pill('done','Processed'):pill('approved','Approved'))
@@ -795,8 +796,8 @@ function detailHtml(p){
         ${isDirty?`<button class="btn" onclick="EDIT=null;renderPeople()">Cancel</button>`:''}
       </div>`;
     // send approved days back to the worker: they see "Sent back" with the reason and can fix those days
-    const sbDays=[...new Set(p.lines.filter(canEdit).map(l=>l.date))].sort();
-    h+=`<div class="editbar" style="margin-top:10px">
+    const sbDays=[...new Set(p.lines.filter(canSendBack).map(l=>l.date))].sort();
+    if(sbDays.length) h+=`<div class="editbar" style="margin-top:10px">
         <b>Send back</b>
         ${sbDays.map(d=>`<label style="white-space:nowrap"><input type="checkbox" class="sbday-${esc(p.key)}" value="${d}"> ${dayLabel(d)}</label>`).join(' ')}
         <input id="sbWhy-${esc(p.key)}" placeholder="Reason (the worker sees it)" style="min-width:200px;flex:1">
@@ -804,7 +805,6 @@ function detailHtml(p){
       </div>
       <div class="meta" style="margin-top:4px">The worker sees those days as sent back with your reason, changes them and saves again. Then approve them as usual.</div>`;
   }else if(p.lines.length&&personState(p).all) h+='<div class="meta" style="margin-top:10px">All processed. Untick a line (or click ✓ Processed) to change it.</div>';
-  else if(p.lines.length) h+='<div class="meta" style="margin-top:10px">Only approved lines can be changed here. Waiting or sent-back lines are for the supervisor and the worker.</div>';
   if(p.log.length) h+=`<div class="log"><b>History</b>${p.log.map(x=>`<div>${esc(x)}</div>`).join('')}</div>`;
   return h;
 }
@@ -839,7 +839,7 @@ async function sendBackDays(key){
   const why=(document.getElementById('sbWhy-'+key)||{}).value||'';
   if(!dates.length){ toast('Tick the days to send back'); return; }
   if(!why.trim()){ toast('Say why the days are sent back'); return; }
-  const ids=p.lines.filter(l=>canEdit(l)&&dates.includes(l.date)).map(l=>l.id);
+  const ids=p.lines.filter(l=>canSendBack(l)&&dates.includes(l.date)).map(l=>l.id);
   if(!confirm(`Send ${dates.length} day${dates.length===1?'':'s'} back to ${p.name}? They come off the approved hours until approved again.`)) return;
   try{
     const r=await api({action:'sendback',site:WEEK.site,weekStart:WEEK.weekStart,ids,reason:why.trim()});

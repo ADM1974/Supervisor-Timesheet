@@ -18,12 +18,12 @@
 
   Click a person to see their lines.
 - **Chase what's outstanding.** The Outstanding table lists everyone who isn't approved. Each person has an **Email** button, and **Email all outstanding** writes one email to all of them with everyone in Bcc. Both open a ready-written email in Outlook, and nothing is sent until you send it.
-- **Correct approved lines.** You can:
+- **Correct any line.** You can:
   - change hours, work order or comment on a line;
   - remove a line;
   - add a line of hours or an allowance on any day of the week.
 
-  Write a reason, then **Save changes**. Each change is stamped on the line's Notes as "Payroll changed … (by you on date — reason)" and listed under **Payroll changes** for that person. A removed line is noted on the person's other lines. Only approved lines can be changed here: waiting and sent-back lines stay with the supervisor and the worker.
+  Write a reason, then **Save changes**. Each change is stamped on the line's Notes as "Payroll changed … (by you on date — reason)" and listed under **Payroll changes** for that person. A removed line is noted on the person's other lines. You can change any line that isn't processed: waiting, sent back or approved. A changed line keeps its status (a waiting line still needs the supervisor's approval). Lines you add are approved. Processed lines are locked until you untick them or reopen the week. **Send back** still works on approved days only.
 - **See what allowances to pay (Allowances view).** In a site's week, switch from **People** to **Allowances**. You get:
   - a card for each allowance with the site's total, coloured by kind:
     - **per shift / day**: daily allowances from the Allowances list, e.g. Night Shift, Weekend, Public holiday;

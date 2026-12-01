@@ -587,7 +587,6 @@ exports.handler = async (event) => {
       const editable = id => {
         const it = byId.get(String(id)); const f = (it && it.fields) || {};
         if (!it) return 'That line is no longer in this week — reload.';
-        if (f.Status !== 'Approved') return 'Only approved lines can be changed here.';
         if (PROC_RE.test(String(f.Notes || ''))) return 'This week is marked processed — reopen it first.';
         return '';
       };
@@ -597,8 +596,10 @@ exports.handler = async (event) => {
       for (const a of added) {
         const date = String(a.date || '');
         if (!L.validDate(date) || date < ws || date > we) return reply(400, { ok: false, error: 'Pick a day in this week.' });
-        const tpl = rows.find(it => personKeyOf(it.fields || {}) === String(a.person || '') && (it.fields || {}).Status === 'Approved' && !PROC_RE.test(String((it.fields || {}).Notes || '')));
-        if (!tpl) return reply(400, { ok: false, error: 'Lines can only be added for someone with approved, unprocessed hours this week.' });
+        // any line of theirs this week gives the person's ids (the status of that line doesn't matter)
+        const mineA = rows.filter(it => personKeyOf(it.fields || {}) === String(a.person || ''));
+        const tpl = mineA.find(it => (it.fields || {}).ContractorId) || mineA[0];
+        if (!tpl) return reply(400, { ok: false, error: 'Lines can only be added for someone with a timesheet line this week.' });
         const t = tpl.fields || {};
         const base = {
           Title: t.Title, ContractorId: t.ContractorId, Site: site, BatchID: t.BatchID, EntryDate: date + 'T00:00:00Z',
@@ -653,7 +654,7 @@ exports.handler = async (event) => {
       for (const fields of toAdd) { await createItem(token, fields); addedN++; }
       // note removals on one of the person's remaining approved rows, so there's a record
       for (const [k, items] of Object.entries(removedNotes)) {
-        const keep = rows.find(it => personKeyOf(it.fields || {}) === k && (it.fields || {}).Status === 'Approved' && !removed.includes(String(it.id)));
+        const keep = rows.find(it => personKeyOf(it.fields || {}) === k && !removed.includes(String(it.id)));
         if (!keep) continue;
         let notes = String((keep.fields || {}).Notes || '');
         if (edits[String(keep.id)]) {                       // its Notes were just re-saved — read them back
