@@ -357,6 +357,175 @@ async function createItem(token, fields) {
 }
 const appendNote = (prev, add) => { const p = String(prev || '').trim(); return p ? p + ' · ' + add : add; };
 
+// ---- Sites & Staff: payroll admins manage the Sites and Workers lists from the payroll page ----
+// The form is built from each list's own columns (read from SharePoint), so new columns show up by themselves.
+const MANAGED = { Sites: 'Sites', Staff: 'Workers' };
+const SYSTEM_COLS = new Set(['ContentType', 'Attachments', 'ComplianceAssetId', 'Edit', 'LinkTitle', 'LinkTitleNoMenu', 'DocIcon', 'ItemChildCount', 'FolderChildCount', 'AppAuthor', 'AppEditor']);
+const bad = msg => Object.assign(new Error(msg), { status: 400 });
+async function graphJson(token, url, opts = {}) {
+  const r = await fetch(url, { ...opts, headers: { ...auth(token), ...(opts.body ? { 'Content-Type': 'application/json' } : {}), ...(opts.headers || {}) } });
+  if (!r.ok) throw Object.assign(new Error('SharePoint said ' + r.status + ': ' + (await r.text()).slice(0, 200)), { status: r.status === 400 ? 400 : 502 });
+  return r.status === 204 ? {} : r.json();
+}
+async function managedList(token, key) {
+  const name = MANAGED[key];
+  if (!name) throw bad('Unknown list.');
+  const id = await S.findListId(token, name);
+  if (!id) throw bad(`The ${name} list wasn't found.`);
+  const base = `${S.graphBase()}/lists/${id}`;
+  const cols = ((await graphJson(token, `${base}/columns`)).value || []).filter(c => !c.hidden && !SYSTEM_COLS.has(c.name) && !String(c.name).startsWith('_')
+    && (!c.readOnly || c.personOrGroup) && (c.name === 'Title' || c.columnGroup !== '_Hidden'));
+  const columns = [];
+  for (const c of cols) {
+    const col = { name: c.name, label: c.name === 'Title' ? 'Name' : (c.displayName || c.name), required: !!c.required, help: c.description || '' };
+    if (c.text) Object.assign(col, { type: 'text', multiline: !!c.text.allowMultipleLines });
+    else if (c.number || c.currency) col.type = 'number';
+    else if (c.boolean) col.type = 'boolean';
+    else if (c.choice) Object.assign(col, { type: 'choice', choices: c.choice.choices || [], free: !!c.choice.allowTextEntry });
+    else if (c.dateTime) col.type = 'date';
+    else if (c.lookup && c.lookup.listId) {
+      const tgt = await allItems(token, `${S.graphBase()}/lists/${c.lookup.listId}/items?expand=fields&$top=999`).catch(() => []);
+      const shown = c.lookup.columnName || 'Title';
+      Object.assign(col, { type: 'lookup', multi: !!c.lookup.allowMultipleValues,
+        options: tgt.map(it => ({ id: String(it.id), label: String((it.fields || {})[shown] || (it.fields || {}).Title || it.id) })).sort((a, b) => a.label.localeCompare(b.label)) });
+    } else if (c.personOrGroup) Object.assign(col, { type: 'person', readOnly: true });
+    else continue;                                        // calculated, hyperlink, etc.: not edited here
+    if (c.readOnly) col.readOnly = true;
+    columns.push(col);
+  }
+  columns.sort((a, b) => (a.name === 'Title' ? -1 : b.name === 'Title' ? 1 : 0));
+  return { id, base, name, columns };
+}
+const lookupIds = v => (Array.isArray(v) ? v : v != null && v !== '' ? [v] : []).map(String);
+function rowOut(it, columns) {
+  const f = it.fields || {}, out = { id: String(it.id) };
+  for (const c of columns) {
+    if (c.type === 'lookup' || c.type === 'person') out[c.name] = lookupIds(f[c.name + 'LookupId'] != null ? f[c.name + 'LookupId'] : (Array.isArray(f[c.name]) ? f[c.name].map(x => x.LookupId) : []));
+    else if (c.type === 'date') out[c.name] = f[c.name] ? String(f[c.name]).slice(0, 10) : '';
+    else out[c.name] = f[c.name] == null ? (c.type === 'boolean' ? false : '') : f[c.name];
+    if (c.type === 'person') out[c.name + '__text'] = Array.isArray(f[c.name]) ? f[c.name].map(x => x.LookupValue || x.Email || '').filter(Boolean).join(', ') : String(f[c.name] || '');
+  }
+  return out;
+}
+// incoming values -> Graph fields, checked against the columns (unknown or read-only columns are ignored)
+function fieldsIn(values, columns, isNew) {
+  const out = {};
+  for (const c of columns) {
+    if (c.readOnly || !(c.name in values)) continue;
+    const v = values[c.name];
+    if (c.type === 'text') out[c.name] = String(v == null ? '' : v).trim().slice(0, c.multiline ? 4000 : 255);
+    else if (c.type === 'number') { if (v === '' || v == null) out[c.name] = null; else { const n = Number(v); if (!isFinite(n)) throw bad(`${c.label} must be a number.`); out[c.name] = n; } }
+    else if (c.type === 'boolean') out[c.name] = v === true || v === 'true' || v === 'Yes';
+    else if (c.type === 'choice') { const t = String(v == null ? '' : v).trim(); if (t && !c.free && !c.choices.includes(t)) throw bad(`${c.label}: choose one of the options.`); out[c.name] = t || null; }
+    else if (c.type === 'date') { const t = String(v || ''); if (t && !L.validDate(t)) throw bad(`${c.label}: enter a date.`); out[c.name] = t ? t + 'T00:00:00Z' : null; }
+    else if (c.type === 'lookup') {
+      const ids = lookupIds(v).filter(Boolean);
+      if (ids.some(id => !c.options.some(o => o.id === id))) throw bad(`${c.label}: choose from the list.`);
+      if (c.multi) { out[c.name + 'LookupId@odata.type'] = 'Collection(Edm.Int32)'; out[c.name + 'LookupId'] = ids.map(Number); }
+      else out[c.name + 'LookupId'] = ids[0] ? Number(ids[0]) : null;
+    }
+  }
+  for (const c of columns) {
+    if (!c.required || c.readOnly || !(isNew || c.name in values)) continue;
+    const k = c.type === 'lookup' ? c.name + 'LookupId' : c.name, v = out[k];
+    if (v == null || v === '' || (Array.isArray(v) && !v.length)) throw bad(`${c.label} is needed.`);
+  }
+  return out;
+}
+
+// Change, remove and add timesheet lines. rows = the lines that may be touched; ctx = { who, when, nowIso,
+// lo, hi (the dates new lines may have), tplFor(a) → the person's rows (their ids for a new line), siteFor(a, fields) → site }
+async function applyEdits(token, rows, data, ctx) {
+    const byId = new Map(rows.map(it => [String(it.id), it]));
+    const edits = (data.edits && typeof data.edits === 'object') ? data.edits : {};
+    const removed = [...new Set((Array.isArray(data.removedIds) ? data.removedIds : []).map(String))];
+    const added = Array.isArray(data.added) ? data.added.slice(0, 50) : [];
+    const note = String(data.note || '').trim().slice(0, 300);
+    const { who, when, nowIso } = ctx;
+    const tail = ` (by ${who} on ${when}${note ? ' — ' + note : ''})`;
+    const editable = id => {
+      const it = byId.get(String(id)); const f = (it && it.fields) || {};
+      if (!it) return 'That line is no longer in this week — reload.';
+      return '';
+    };
+    for (const id of [...Object.keys(edits), ...removed]) { const why = editable(id); if (why) return { error: why }; }
+    // check every added line before writing anything
+    const toAdd = [];
+    for (const a of added) {
+      const date = String(a.date || '');
+      if (!L.validDate(date) || date < ctx.lo || date > ctx.hi) return { error: 'Pick a day in this week.' };
+      // any line of theirs this week gives the person's ids (the status of that line doesn't matter)
+      const mineA = ctx.tplFor(a);
+      const tpl = mineA.find(it => (it.fields || {}).ContractorId) || mineA[0];
+      if (!tpl) return { error: 'Lines can only be added for someone with a timesheet line this week.' };
+      const t = tpl.fields || {};
+      const lineSite = ctx.siteFor(a, t);
+      if (!lineSite) return { error: 'Choose the site for the new line.' };
+      const base = {
+        Title: t.Title, ContractorId: t.ContractorId, Site: lineSite, BatchID: t.BatchID, EntryDate: date + 'T00:00:00Z',
+        Status: 'Approved', ApprovedBy: who, ApprovedDate: nowIso,
+      };
+      let fields;
+      if (a.kind === 'allowance') {
+        const name = String(a.allow || '').trim().slice(0, 200);
+        if (!name) return { error: 'Choose the allowance.' };
+        fields = { ...base, RowType: 'Allowance', Allowance: name, Hours: 0, Notes: `Payroll added ${date} ${name}${tail}` };
+      } else {
+        const h = parseFloat(a.hr);
+        if (isNaN(h) || h <= 0 || h > 24) return { error: 'Hours must be between 0 and 24.' };
+        const wo = String(a.wo || '').trim().slice(0, 200);
+        fields = { ...base, WorkOrder: wo, Hours: r2(h), Notes: `Payroll added ${date} ${wo || 'line'} ${r2(h)} h${tail}` };
+      }
+      Object.keys(fields).forEach(k => fields[k] == null && delete fields[k]);
+      toAdd.push(fields);
+    }
+
+    let changed = 0, removedN = 0, addedN = 0;
+    const removedNotes = {};                        // person key → what was removed
+    for (const [id, e] of Object.entries(edits)) {
+      if (removed.includes(id)) continue;
+      const f = byId.get(id).fields || {};
+      const upd = {}, what = [];
+      if (e.hr != null && !isAllow(f)) {
+        const h = parseFloat(e.hr);
+        if (isNaN(h) || h < 0 || h > 24) return { error: 'Hours must be between 0 and 24.' };
+        if (r2(h) !== r2(f.Hours)) { upd.Hours = r2(h); what.push(`hours ${r2(f.Hours)} → ${r2(h)}`); }
+      }
+      if (e.wo != null && !isAllow(f)) {
+        const wo = String(e.wo).trim().slice(0, 200);
+        if (wo !== String(f.WorkOrder || '').trim()) { upd.WorkOrder = wo; what.push(`work order “${String(f.WorkOrder || '').trim()}” → “${wo}”`); }
+      }
+      if (e.comment != null) {
+        const c = String(e.comment).trim().slice(0, 255);
+        if (c !== String(f.Comment || '').trim()) { upd.Comment = c; what.push('comment'); }
+      }
+      if (!what.length) continue;
+      upd.Notes = appendNote(f.Notes, `Payroll changed ${dayOf(f)} ${what.join(', ')}${tail}`);
+      try { await S.updateItem(token, id, upd); }
+      catch (err) { const { Comment, ...rest } = upd; if (Comment == null) throw err; await S.updateItem(token, id, rest); }
+      changed++;
+    }
+    for (const id of removed) {
+      const f = byId.get(id).fields || {};
+      await S.deleteItem(token, id); removedN++;
+      const k = personKeyOf(f);
+      (removedNotes[k] = removedNotes[k] || []).push(`${dayOf(f)} ${isAllow(f) ? (f.Allowance || 'allowance') : `${String(f.WorkOrder || '').trim() || 'line'} ${r2(f.Hours)} h`}`);
+    }
+    for (const fields of toAdd) { await createItem(token, fields); addedN++; }
+    // note removals on one of the person's remaining approved rows, so there's a record
+    for (const [k, items] of Object.entries(removedNotes)) {
+      const keep = rows.find(it => personKeyOf(it.fields || {}) === k && !removed.includes(String(it.id)));
+      if (!keep) continue;
+      let notes = String((keep.fields || {}).Notes || '');
+      if (edits[String(keep.id)]) {                       // its Notes were just re-saved — read them back
+        const r = await fetch(`${S.itemsUrl()}/${keep.id}?expand=fields`, { headers: auth(token) });
+        if (r.ok) notes = String(((await r.json()).fields || {}).Notes || '');
+      }
+      await S.updateItem(token, keep.id, { Notes: appendNote(notes, `Payroll removed ${items.join('; ')}${tail}`) }).catch(e => console.warn('payroll removal note', e.message));
+    }
+  return { changed, removed: removedN, added: addedN };
+}
+
 exports.handler = async (event) => {
   const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
   const reply = (code, obj) => ({ statusCode: code, headers, body: JSON.stringify(obj) });
@@ -498,6 +667,48 @@ exports.handler = async (event) => {
       });
     }
 
+    // ---- Sites & Staff lists: read (with the columns the form is built from) ----
+    if (action === 'adminList') {
+      const m = await managedList(token, String(data.list || ''));
+      const items = await allItems(token, `${m.base}/items?expand=fields&$top=999`);
+      const rows = items.map(it => rowOut(it, m.columns)).sort((a, b) => String(a.Title || '').localeCompare(String(b.Title || '')));
+      return reply(200, { ok: true, list: data.list, listName: m.name, columns: m.columns, rows });
+    }
+    // ---- Sites & Staff lists: add a row (no id) or change one ----
+    if (action === 'adminSave') {
+      const m = await managedList(token, String(data.list || ''));
+      const id = String(data.id || '').trim();
+      const fields = fieldsIn(data.values || {}, m.columns, !id);
+      if (!Object.keys(fields).length) return reply(400, { ok: false, error: 'Nothing to save.' });
+      if (fields.Title != null) {                            // one row per name
+        const all = await allItems(token, `${m.base}/items?expand=fields($select=Title)&$top=999`);
+        if (all.some(it => String(it.id) !== id && String((it.fields || {}).Title || '').trim().toLowerCase() === String(fields.Title).toLowerCase()))
+          return reply(400, { ok: false, error: `There's already a ${m.name === 'Sites' ? 'site' : 'person'} called ${fields.Title}.` });
+      }
+      let item;
+      if (id) {
+        await graphJson(token, `${m.base}/items/${encodeURIComponent(id)}/fields`, { method: 'PATCH', body: JSON.stringify(fields) });
+        item = await graphJson(token, `${m.base}/items/${encodeURIComponent(id)}?expand=fields`);
+      } else item = await graphJson(token, `${m.base}/items`, { method: 'POST', body: JSON.stringify({ fields }) });
+      console.log('payroll admin', who, id ? 'changed' : 'added', m.name, String(item.id), Object.keys(fields).join(','));
+      return reply(200, { ok: true, row: rowOut(item, m.columns) });
+    }
+
+    // ---- Employees tab: change one person's lines in one pay week (any site) ----
+    // { person:{name,id,email}, weekStart, weekEnd, edits, removedIds, added:[{kind,date,site,wo,hr,allow}], note }
+    if (action === 'personEdit') {
+      const q = data.person || {};
+      const pw = { name: String(q.name || '').trim(), id: String(q.id || '').trim(), email: String(q.email || '').trim() };
+      if (!pw.name) return reply(400, { ok: false, error: 'Choose a person.' });
+      const lo = String(data.weekStart || ''), hi = String(data.weekEnd || '');
+      if (!L.validDate(lo) || !L.validDate(hi) || hi < lo || L.msOf(hi) - L.msOf(lo) > 13 * 86400000) return reply(400, { ok: false, error: 'Choose a week.' });
+      if (!pw.email) pw.email = S.emailFromName(pw.name);
+      const rows = (await rowsBetween(token, lo, hi)).filter(it => rowIsPerson(it.fields || {}, pw));
+      const r = await applyEdits(token, rows, data, { who, when, nowIso, lo, hi, tplFor: () => rows,
+        siteFor: (a, t) => { const s = String(a.site || t.Site || '').trim(); return sites.some(x => x.name === s) ? s : ''; } });
+      return r.error ? reply(400, { ok: false, error: r.error }) : reply(200, { ok: true, ...r });
+    }
+
     siteOk();
 
     // ---- one site's week ----
@@ -577,93 +788,11 @@ exports.handler = async (event) => {
     // ---- payroll corrections to approved lines ----
     if (action === 'edit') {
       const { rows } = await loadWeek(token, site, ws);
-      const we = L.isoOf(L.msOf(ws) + 6 * 86400000);
-      const byId = new Map(rows.map(it => [String(it.id), it]));
-      const edits = (data.edits && typeof data.edits === 'object') ? data.edits : {};
-      const removed = [...new Set((Array.isArray(data.removedIds) ? data.removedIds : []).map(String))];
-      const added = Array.isArray(data.added) ? data.added.slice(0, 50) : [];
-      const note = String(data.note || '').trim().slice(0, 300);
-      const tail = ` (by ${who} on ${when}${note ? ' — ' + note : ''})`;
-      const editable = id => {
-        const it = byId.get(String(id)); const f = (it && it.fields) || {};
-        if (!it) return 'That line is no longer in this week — reload.';
-        return '';
-      };
-      for (const id of [...Object.keys(edits), ...removed]) { const why = editable(id); if (why) return reply(400, { ok: false, error: why }); }
-      // check every added line before writing anything
-      const toAdd = [];
-      for (const a of added) {
-        const date = String(a.date || '');
-        if (!L.validDate(date) || date < ws || date > we) return reply(400, { ok: false, error: 'Pick a day in this week.' });
-        // any line of theirs this week gives the person's ids (the status of that line doesn't matter)
-        const mineA = rows.filter(it => personKeyOf(it.fields || {}) === String(a.person || ''));
-        const tpl = mineA.find(it => (it.fields || {}).ContractorId) || mineA[0];
-        if (!tpl) return reply(400, { ok: false, error: 'Lines can only be added for someone with a timesheet line this week.' });
-        const t = tpl.fields || {};
-        const base = {
-          Title: t.Title, ContractorId: t.ContractorId, Site: site, BatchID: t.BatchID, EntryDate: date + 'T00:00:00Z',
-          Status: 'Approved', ApprovedBy: who, ApprovedDate: nowIso,
-        };
-        let fields;
-        if (a.kind === 'allowance') {
-          const name = String(a.allow || '').trim().slice(0, 200);
-          if (!name) return reply(400, { ok: false, error: 'Choose the allowance.' });
-          fields = { ...base, RowType: 'Allowance', Allowance: name, Hours: 0, Notes: `Payroll added ${date} ${name}${tail}` };
-        } else {
-          const h = parseFloat(a.hr);
-          if (isNaN(h) || h <= 0 || h > 24) return reply(400, { ok: false, error: 'Hours must be between 0 and 24.' });
-          const wo = String(a.wo || '').trim().slice(0, 200);
-          fields = { ...base, WorkOrder: wo, Hours: r2(h), Notes: `Payroll added ${date} ${wo || 'line'} ${r2(h)} h${tail}` };
-        }
-        Object.keys(fields).forEach(k => fields[k] == null && delete fields[k]);
-        toAdd.push(fields);
-      }
-
-      let changed = 0, removedN = 0, addedN = 0;
-      const removedNotes = {};                        // person key → what was removed
-      for (const [id, e] of Object.entries(edits)) {
-        if (removed.includes(id)) continue;
-        const f = byId.get(id).fields || {};
-        const upd = {}, what = [];
-        if (e.hr != null && !isAllow(f)) {
-          const h = parseFloat(e.hr);
-          if (isNaN(h) || h < 0 || h > 24) return reply(400, { ok: false, error: 'Hours must be between 0 and 24.' });
-          if (r2(h) !== r2(f.Hours)) { upd.Hours = r2(h); what.push(`hours ${r2(f.Hours)} → ${r2(h)}`); }
-        }
-        if (e.wo != null && !isAllow(f)) {
-          const wo = String(e.wo).trim().slice(0, 200);
-          if (wo !== String(f.WorkOrder || '').trim()) { upd.WorkOrder = wo; what.push(`work order “${String(f.WorkOrder || '').trim()}” → “${wo}”`); }
-        }
-        if (e.comment != null) {
-          const c = String(e.comment).trim().slice(0, 255);
-          if (c !== String(f.Comment || '').trim()) { upd.Comment = c; what.push('comment'); }
-        }
-        if (!what.length) continue;
-        upd.Notes = appendNote(f.Notes, `Payroll changed ${dayOf(f)} ${what.join(', ')}${tail}`);
-        try { await S.updateItem(token, id, upd); }
-        catch (err) { const { Comment, ...rest } = upd; if (Comment == null) throw err; await S.updateItem(token, id, rest); }
-        changed++;
-      }
-      for (const id of removed) {
-        const f = byId.get(id).fields || {};
-        await S.deleteItem(token, id); removedN++;
-        const k = personKeyOf(f);
-        (removedNotes[k] = removedNotes[k] || []).push(`${dayOf(f)} ${isAllow(f) ? (f.Allowance || 'allowance') : `${String(f.WorkOrder || '').trim() || 'line'} ${r2(f.Hours)} h`}`);
-      }
-      for (const fields of toAdd) { await createItem(token, fields); addedN++; }
-      // note removals on one of the person's remaining approved rows, so there's a record
-      for (const [k, items] of Object.entries(removedNotes)) {
-        const keep = rows.find(it => personKeyOf(it.fields || {}) === k && !removed.includes(String(it.id)));
-        if (!keep) continue;
-        let notes = String((keep.fields || {}).Notes || '');
-        if (edits[String(keep.id)]) {                       // its Notes were just re-saved — read them back
-          const r = await fetch(`${S.itemsUrl()}/${keep.id}?expand=fields`, { headers: auth(token) });
-          if (r.ok) notes = String(((await r.json()).fields || {}).Notes || '');
-        }
-        await S.updateItem(token, keep.id, { Notes: appendNote(notes, `Payroll removed ${items.join('; ')}${tail}`) }).catch(e => console.warn('payroll removal note', e.message));
-      }
-      return reply(200, { ok: true, changed, removed: removedN, added: addedN });
+      const r = await applyEdits(token, rows, data, { who, when, nowIso, lo: ws, hi: L.isoOf(L.msOf(ws) + 6 * 86400000),
+        tplFor: a => rows.filter(it => personKeyOf(it.fields || {}) === String(a.person || '')), siteFor: () => site });
+      return r.error ? reply(400, { ok: false, error: r.error }) : reply(200, { ok: true, ...r });
     }
+
 
     return reply(400, { ok: false, error: 'unknown action' });
   } catch (err) {

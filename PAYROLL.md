@@ -55,6 +55,10 @@
 
   Each week also shows when the timesheet was first saved and last changed, and its full history of notes. **Print** prints the lot. **Open … pay week** jumps to that site's week to process or correct it. The address in the browser links straight back to the same person and period.
 
+  **✎ Change this week** (in an open week) lets you correct that person's lines across all their sites in one go: change hours, work order or comment, remove a line, or add hours or an allowance on any day of the week at any site. It works on every line, whatever its status (processed too). Write a reason and **Save changes**: each change is stamped on the line's Notes, the same as on the pay-week page.
+
+- **Manage sites and staff (Sites & staff tab).** Add or change rows in the **Sites** and **Workers** lists without opening SharePoint. Pick **Sites** or **Staff**, click a row to change it, or **+ Add**. The form shows every column the list has (new columns appear by themselves): text, numbers, yes/no, choices, dates and look-ups such as **Home site** (picked from the sites). To stop a site or person being used, untick **Active**; nothing is deleted. Names must be unique. People-picker columns (such as **Manager**) are shown but not changed here: fill in the email column beside them (for example **ManagerEmail**). Contractors and their codes are still managed in the supervisor app.
+
 ## Setup
 
 1. **Give payroll access.** In the timesheet **Settings** list, add a row:

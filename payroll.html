@@ -152,6 +152,11 @@
   .profile{display:flex;gap:16px;align-items:center;flex-wrap:wrap;}
   .profile .av{width:52px;height:52px;font-size:17px;}
   .kv{display:flex;gap:26px;flex-wrap:wrap;margin-top:4px;}
+  .pickrow{display:flex;gap:6px;} .pickrow .btn.on{background:var(--brand);color:#fff;border-color:var(--brand);}
+  .admform{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px 16px;margin-top:12px;}
+  .admform label{display:block;font-size:12px;color:var(--muted);margin-bottom:3px;} .admform input:not([type=checkbox]),.admform select,.admform textarea{width:100%;}
+  .admform .help{font-size:11.5px;color:var(--muted);margin-top:2px;} tr.click{cursor:pointer;} tr.click:hover td{background:#f5f8ff;}
+  .emped input.hr{width:74px;text-align:right;padding:5px 7px;} .emped input.tx{width:100%;min-width:120px;padding:5px 8px;} tr.removed td{text-decoration:line-through;opacity:.55;}
   .kv div span{display:block;font-size:12px;color:var(--muted);}
   .kv div b{font-size:14px;font-weight:600;}
   .wk{background:#fff;border:1px solid var(--line);border-radius:12px;margin-bottom:10px;overflow:hidden;}
@@ -241,6 +246,7 @@
     <button id="tabWeeks" class="on" onclick="goHome()">Pay weeks</button>
     <button id="tabHours" onclick="goHours()">Hours</button>
     <button id="tabEmp" onclick="goEmp()">Employees</button>
+    <button id="tabAdmin" onclick="goAdmin()">Sites &amp; staff</button>
   </div>
   <!-- home: every site's pay week -->
   <div id="home">
@@ -320,6 +326,20 @@
     </div>
     <div id="empBody" style="margin-top:18px"><div class="card empty">Search for someone to see their timesheets — any week, past or present.</div></div>
   </div>
+  <!-- manage the Sites and Workers lists (instead of editing SharePoint) -->
+  <div id="admin" class="hidden">
+    <div class="head">
+      <div class="grow"><h1>Sites &amp; staff</h1><div class="meta">Add or change sites and staff here. The apps read these straight away. To stop someone or a site being used, untick <b>Active</b>; rows are never deleted.</div></div>
+      <div class="pickrow"><button class="btn" id="admSites" onclick="adminOpen('Sites')">Sites</button><button class="btn" id="admStaff" onclick="adminOpen('Staff')">Staff</button></div>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <input id="admFind" placeholder="Search" oninput="adminRender()" style="min-width:220px">
+      <label class="meta"><input type="checkbox" id="admInactive" onchange="adminRender()"> Show inactive</label>
+      <span class="grow"></span>
+      <button class="btn primary" onclick="adminEdit('')">+ Add</button>
+    </div>
+    <div id="admBody" style="margin-top:14px"><div class="meta">Loading…</div></div>
+  </div>
 </div>
 <div id="toast"></div>
 <div class="verbadge" id="verbadge"></div>
@@ -327,7 +347,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.27.0/lib/msal-browser.min.js"></script>
 <script src="config.js"></script>
 <script>
-const APP_VERSION='1.7';
+const APP_VERSION='1.8';
 document.getElementById('verbadge').textContent='v'+APP_VERSION;
 const SCOPES=['openid','profile','email'];
 const IN_FRAME=(()=>{ try{ return window.self!==window.top; }catch(_){ return true; } })();
@@ -427,12 +447,13 @@ window.addEventListener('hashchange',()=>{
 
 /* ---------- home ---------- */
 function showView(v){
-  for(const id of ['home','week','emp','hours']) document.getElementById(id).classList.toggle('hidden',id!==v);
+  for(const id of ['home','week','emp','hours','admin']) document.getElementById(id).classList.toggle('hidden',id!==v);
+  document.getElementById('tabAdmin').classList.toggle('on',v==='admin');
   document.getElementById('tabWeeks').classList.toggle('on',v==='home'||v==='week');
   document.getElementById('tabHours').classList.toggle('on',v==='hours');
   document.getElementById('tabEmp').classList.toggle('on',v==='emp');
 }
-function goHome(){ if(!leaveEdits()) return; if(location.hash) history.pushState(null,'',location.pathname+location.search); showHome(); }
+function goHome(){ if(!leaveEdits()||!empLeave()) return; if(location.hash) history.pushState(null,'',location.pathname+location.search); showHome(); }
 function showHome(){ showView('home'); WEEK=null; EDIT=null; loadHome(); }
 async function loadHome(){
   const box=document.getElementById('siteCards');
@@ -461,7 +482,7 @@ async function loadHome(){
 }
 
 /* ---------- hours dashboard ---------- */
-function goHours(){ if(!leaveEdits()) return; if(location.hash) history.pushState(null,'',location.pathname+location.search); showHours(); }
+function goHours(){ if(!leaveEdits()||!empLeave()) return; if(location.hash) history.pushState(null,'',location.pathname+location.search); showHours(); }
 function showHours(){
   showView('hours'); WEEK=null; EDIT=null;
   const sel=document.getElementById('hrsSite');
@@ -963,6 +984,8 @@ function empRange(){
 }
 async function loadEmp(fromHash){
   if(!PERSON) return;
+  if(!fromHash&&!empLeave()) return;
+  EMPED=null;
   if(!fromHash){ const h=empHash(); if(location.hash!==h) history.pushState(null,'',h); }
   const body=document.getElementById('empBody');
   body.innerHTML='<div class="meta">Loading '+esc(PERSON.name)+'…</div>';
@@ -1022,7 +1045,138 @@ function toggleWk(ws){ EMP_OPEN.has(ws)?EMP_OPEN.delete(ws):EMP_OPEN.add(ws); re
 function expandAll(){ const all=EMP.weeks.every(w=>EMP_OPEN.has(w.weekStart)); EMP_OPEN=new Set(all?[]:EMP.weeks.map(w=>w.weekStart)); renderEmp(); }
 function printEmp(){ EMP_OPEN=new Set(EMP.weeks.map(w=>w.weekStart)); renderEmp(); setTimeout(()=>window.print(),50); }
 function dt(s){ if(!s) return ''; const d=new Date(s); return isNaN(d)?s:d.toLocaleString('en-AU',{day:'numeric',month:'short',year:'numeric',hour:'numeric',minute:'2-digit'}); }
+
+/* ---------- Sites & staff (the Sites and Workers lists) ---------- */
+let ADM=null, ADM_LIST='Sites', ADM_EDIT=null;
+function goAdmin(){ if(!leaveEdits()||!empLeave()) return; if(location.hash) history.pushState(null,'',location.pathname+location.search); showView('admin'); WEEK=null; EDIT=null; adminOpen(ADM_LIST); }
+async function adminOpen(list){
+  if(ADM_EDIT&&ADM_EDIT.dirty&&!confirm('Discard your unsaved changes?')) return;
+  ADM_LIST=list; ADM_EDIT=null;
+  document.getElementById('admSites').classList.toggle('on',list==='Sites');
+  document.getElementById('admStaff').classList.toggle('on',list==='Staff');
+  document.getElementById('admBody').innerHTML='<div class="meta">Loading…</div>';
+  try{ ADM=await api({action:'adminList',list}); adminRender(); }
+  catch(e){ document.getElementById('admBody').innerHTML=`<div class="err">${esc(e.message)}</div>`; }
+}
+const admActive=r=>!('Active' in r)||r.Active!==false;
+function admCell(c,r){
+  const v=r[c.name];
+  if(c.type==='boolean') return v?'✓':'';
+  if(c.type==='lookup') return esc((v||[]).map(id=>((c.options.find(o=>o.id===id)||{}).label||id)).join(', '));
+  if(c.type==='person') return esc(r[c.name+'__text']||'');
+  if(c.type==='date') return v?dayLabel(v):'';
+  return esc(String(v==null?'':v));
+}
+function adminRender(){
+  if(!ADM) return;
+  const q=document.getElementById('admFind').value.trim().toLowerCase(), inact=document.getElementById('admInactive').checked;
+  const cols=ADM.columns.filter(c=>c.type!=='person'&&!c.multiline).slice(0,6);
+  const rows=ADM.rows.filter(r=>(inact||admActive(r))&&(!q||ADM.columns.some(c=>admCell(c,r).toLowerCase().includes(q))));
+  let h='';
+  if(ADM_EDIT) h+=adminFormHtml();
+  h+=`<div class="tablewrap"><table><thead><tr>${cols.map(c=>`<th>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>`;
+  if(!rows.length) h+=`<tr><td colspan="${cols.length}" class="meta">Nothing found.</td></tr>`;
+  for(const r of rows) h+=`<tr class="click${admActive(r)?'':' isdone'}" onclick="adminEdit(${js(r.id)})">${cols.map(c=>`<td>${admCell(c,r)}</td>`).join('')}</tr>`;
+  h+=`</tbody></table></div><div class="meta" style="margin-top:6px">${rows.length} of ${ADM.rows.length} · click a row to change it</div>`;
+  document.getElementById('admBody').innerHTML=h;
+}
+function adminEdit(id){
+  if(ADM_EDIT&&ADM_EDIT.dirty&&!confirm('Discard your unsaved changes?')) return;
+  const row=id?ADM.rows.find(r=>r.id===id):null;
+  const vals={};
+  for(const c of ADM.columns) vals[c.name]=row?(Array.isArray(row[c.name])?[...row[c.name]]:row[c.name]):(c.type==='boolean'?(c.name==='Active'):c.type==='lookup'?[]:'');
+  ADM_EDIT={id,vals,dirty:!id};
+  adminRender(); window.scrollTo(0,document.getElementById('admBody').offsetTop-20);
+}
+function admInput(c,v){
+  const nm=js(c.name), ro=c.readOnly?' disabled':'';
+  if(c.type==='person') return `<input value="${esc(ADM_EDIT.id?(ADM.rows.find(r=>r.id===ADM_EDIT.id)||{})[c.name+'__text']||'':'')}" disabled><div class="help">A people-picker column: use the email column next to it instead.</div>`;
+  if(c.type==='boolean') return `<label style="font-size:14px;color:inherit"><input type="checkbox"${v?' checked':''}${ro} onchange="admSet(${nm},this.checked)"> Yes</label>`;
+  if(c.type==='number') return `<input type="number" step="any" value="${esc(v==null?'':v)}"${ro} oninput="admSet(${nm},this.value)">`;
+  if(c.type==='date') return `<input type="date" value="${esc(v||'')}"${ro} oninput="admSet(${nm},this.value)">`;
+  if(c.type==='choice') return c.free?`<input list="dl-${esc(c.name)}" value="${esc(v||'')}"${ro} oninput="admSet(${nm},this.value)"><datalist id="dl-${esc(c.name)}">${c.choices.map(x=>`<option value="${esc(x)}">`).join('')}</datalist>`
+    :`<select${ro} onchange="admSet(${nm},this.value)"><option value="">–</option>${c.choices.map(x=>`<option${x===v?' selected':''}>${esc(x)}</option>`).join('')}</select>`;
+  if(c.type==='lookup') return c.multi?`<select multiple size="${Math.min(6,Math.max(3,c.options.length))}"${ro} onchange="admSet(${nm},[...this.selectedOptions].map(o=>o.value))">${c.options.map(o=>`<option value="${esc(o.id)}"${(v||[]).includes(o.id)?' selected':''}>${esc(o.label)}</option>`).join('')}</select><div class="help">Ctrl-click to pick more than one.</div>`
+    :`<select${ro} onchange="admSet(${nm},this.value?[this.value]:[])"><option value="">–</option>${c.options.map(o=>`<option value="${esc(o.id)}"${(v||[])[0]===o.id?' selected':''}>${esc(o.label)}</option>`).join('')}</select>`;
+  if(c.multiline) return `<textarea rows="2"${ro} oninput="admSet(${nm},this.value)">${esc(v||'')}</textarea>`;
+  return `<input value="${esc(v==null?'':v)}"${ro} oninput="admSet(${nm},this.value)">`;
+}
+function adminFormHtml(){
+  const E=ADM_EDIT, kind=ADM_LIST==='Sites'?'site':'staff member';
+  return `<div class="card" style="margin-bottom:16px"><div class="row"><h2 class="grow" style="margin:0">${E.id?esc(E.vals.Title||'')||'Change':'New '+kind}</h2>
+    <button class="btn" onclick="ADM_EDIT=null;adminRender()">Close</button></div>
+    <div class="admform">${ADM.columns.map(c=>`<div><label>${esc(c.label)}${c.required?' *':''}</label>${admInput(c,E.vals[c.name])}${c.help&&c.type!=='person'?`<div class="help">${esc(c.help)}</div>`:''}</div>`).join('')}</div>
+    <div class="row" style="margin-top:14px"><button class="btn primary" id="admSave" onclick="adminSave()">${E.id?'Save changes':'Add '+kind}</button><span class="meta">Saved straight to the ${esc(ADM.listName)} list.</span></div></div>`;
+}
+function admSet(k,v){ if(!ADM_EDIT) return; ADM_EDIT.vals[k]=v; ADM_EDIT.dirty=true; }
+async function adminSave(){
+  const E=ADM_EDIT; if(!E) return;
+  const b=document.getElementById('admSave'); b.disabled=true; b.textContent='Saving…';
+  const row=E.id?ADM.rows.find(r=>r.id===E.id):null, values={};
+  for(const c of ADM.columns){ if(c.readOnly) continue; const v=E.vals[c.name];
+    if(!row||JSON.stringify(v)!==JSON.stringify(row[c.name])) values[c.name]=v; }
+  if(row&&!Object.keys(values).length){ toast('No changes'); b.disabled=false; b.textContent='Save changes'; return; }
+  try{
+    const r=await api({action:'adminSave',list:ADM_LIST,id:E.id||'',values});
+    const i=ADM.rows.findIndex(x=>x.id===r.row.id); if(i>=0) ADM.rows[i]=r.row; else ADM.rows.push(r.row);
+    ADM.rows.sort((a,c)=>String(a.Title||'').localeCompare(String(c.Title||'')));
+    ADM_EDIT=null; adminRender(); toast(E.id?'Saved':'Added');
+    PEOPLE=null;                                                          // the Employees list re-reads next time
+  }catch(e){ toast(e.message); b.disabled=false; b.textContent=E.id?'Save changes':'Add'; }
+}
+
+/* ---------- Employees tab: change one person's week ---------- */
+let EMPED=null;                                                            // {ws, we, edits:{}, removed:Set, added:[], note}
+const empDirty=()=>!!EMPED&&(Object.keys(EMPED.edits).length||EMPED.removed.size||EMPED.added.length);
+function empLeave(){ if(!empDirty()) return true; if(!confirm('Discard your unsaved changes?')) return false; EMPED=null; return true; }
+function empEditStart(ws){ if(EMPED&&EMPED.ws!==ws&&!empLeave()) return; const w=EMP.weeks.find(x=>x.weekStart===ws); EMPED={ws,we:w.weekEnd,edits:{},removed:new Set(),added:[],note:''}; EMP_OPEN.add(ws); renderEmp(); }
+function empSet(id,k,v){ if(!EMPED) return; const w=EMP.weeks.find(x=>x.weekStart===EMPED.ws), l=w&&w.lines.find(z=>z.id===id); if(!l) return;
+  const e=EMPED.edits[id]=EMPED.edits[id]||{}; if(String(v)===String(l[k])) delete e[k]; else e[k]=v; if(!Object.keys(e).length) delete EMPED.edits[id];
+  const b=document.getElementById('empSave'); if(b) b.disabled=!empDirty(); }
+function empRemove(id){ if(!EMPED) return; EMPED.removed.has(id)?EMPED.removed.delete(id):EMPED.removed.add(id); renderEmp(); }
+function empAdd(kind){
+  const v=id=>document.getElementById(id); const date=v('eaDay').value, site=v('eaSite').value;
+  if(kind==='allowance'){ const allow=v('eaAllow').value.trim(); if(!allow){ toast('Choose the allowance first'); return; } EMPED.added.push({kind,date,site,allow}); }
+  else{ const hr=parseFloat(v('eaHr').value); if(!(hr>0&&hr<=24)){ toast('Enter hours between 0 and 24'); return; } EMPED.added.push({kind,date,site,hr,wo:v('eaWo').value.trim()}); }
+  renderEmp();
+}
+async function empSave(){
+  if(!empDirty()) return; const b=document.getElementById('empSave'); b.disabled=true; b.textContent='Saving…';
+  try{
+    const r=await api({action:'personEdit',person:{name:EMP.person.name,id:PERSON.id||'',email:EMP.person.email||''},weekStart:EMPED.ws,weekEnd:EMPED.we,edits:EMPED.edits,removedIds:[...EMPED.removed],added:EMPED.added,note:EMPED.note||''});
+    toast(`Saved — ${[r.changed&&r.changed+' changed',r.removed&&r.removed+' removed',r.added&&r.added+' added'].filter(Boolean).join(', ')||'no changes'}`);
+    EMPED=null; await loadEmp(true);
+  }catch(e){ toast(e.message); b.disabled=false; b.textContent='Save changes'; }
+}
+function empEditHtml(w){
+  const E=EMPED, days=[]; for(let d=w.weekStart;d<=w.weekEnd;d=addDays(d,1)) days.push(d);
+  const sites=[...new Set([...w.sites,...ME.sites.map(s=>s.name)])];
+  let h=`<div class="tablewrap emped"><table class="full"><thead><tr><th>Day</th><th>Site</th><th>Work order / allowance</th><th class="num">Hours</th><th>Comment</th><th>Status</th><th></th></tr></thead><tbody>`;
+  for(const l of w.lines){
+    const e=E.edits[l.id]||{}, gone=E.removed.has(l.id), id=js(l.id);
+    const st=l.status==='Approved'?(l.processed?'Processed':'Approved'):l.status==='Rejected'?'Sent back':'Waiting';
+    h+=`<tr class="${gone?'removed':''}"><td style="white-space:nowrap">${dayLabel(l.date)}</td><td>${esc(l.site)}</td>
+      <td>${l.allow?esc(l.allow)+' <span class="meta">allowance</span>':gone?esc(l.wo):`<input class="tx" value="${esc(e.wo!=null?e.wo:l.wo)}" oninput="empSet(${id},'wo',this.value)">`}</td>
+      <td class="num">${l.allow?'':gone?fmtHr(l.hr):`<input class="hr" type="number" step="0.25" min="0" max="24" value="${e.hr!=null?e.hr:l.hr}" oninput="empSet(${id},'hr',this.value)">`}</td>
+      <td>${gone?esc(l.comment):`<input class="tx" value="${esc(e.comment!=null?e.comment:l.comment)}" oninput="empSet(${id},'comment',this.value)">`}</td>
+      <td>${esc(st)}</td><td class="num"><button class="btn small" onclick="empRemove(${id})">${gone?'Undo':'Remove'}</button></td></tr>`;
+  }
+  E.added.forEach((a,i)=>{ h+=`<tr class="adding"><td>${dayLabel(a.date)}</td><td>${esc(a.site)}</td><td>${a.kind==='allowance'?esc(a.allow)+' <span class="meta">allowance</span>':esc(a.wo)}</td><td class="num">${a.kind==='allowance'?'':fmtHr(a.hr)}</td><td></td><td>${pill('info','To be added')}</td>
+    <td class="num"><button class="btn small" onclick="EMPED.added.splice(${i},1);renderEmp()">Remove</button></td></tr>`; });
+  h+=`</tbody></table></div>
+    <div class="editbar"><b>Add</b>
+      <select id="eaDay">${days.map(d=>`<option value="${d}">${dayLabel(d)}</option>`).join('')}</select>
+      <select id="eaSite">${sites.map(x=>`<option>${esc(x)}</option>`).join('')}</select>
+      <input id="eaWo" placeholder="Work order" style="width:150px"><input id="eaHr" type="number" step="0.25" min="0" max="24" placeholder="Hours" style="width:80px">
+      <button class="btn small" onclick="empAdd('hours')">+ Hours</button><span class="meta">or</span>
+      <input id="eaAllow" list="allowList" placeholder="Allowance" style="width:170px"><button class="btn small" onclick="empAdd('allowance')">+ Allowance</button></div>
+    <div class="row" style="margin-top:10px"><input placeholder="Reason for the change (saved with it)" class="grow" style="min-width:220px" value="${esc(E.note||'')}" oninput="if(EMPED)EMPED.note=this.value">
+      <button class="btn primary" id="empSave" onclick="empSave()"${empDirty()?'':' disabled'}>Save changes</button><button class="btn" onclick="EMPED=null;renderEmp()">Cancel</button></div>
+    <div class="meta" style="margin-top:4px">Every change is noted on the line with your name. A changed line keeps its status. Added lines are approved.</div>`;
+  return h;
+}
 function empWeekHtml(w){
+  if(EMPED&&EMPED.ws===w.weekStart) return empEditHtml(w);
   const byDay={};
   for(const l of w.lines) (byDay[l.date]=byDay[l.date]||[]).push(l);
   let h=`<div class="tablewrap"><table class="full"><thead><tr><th>Day</th><th>Site</th><th>Work order / allowance</th><th class="num">Hours</th><th>Shift</th><th>Comment</th><th>Status</th></tr></thead><tbody>`;
@@ -1051,6 +1205,7 @@ function empWeekHtml(w){
   h+=`<div class="row" style="margin-top:10px;gap:16px">
     ${saved.length?`<span class="meta">First saved ${esc(dt(saved[0]))}</span>`:''}
     ${changed.length?`<span class="meta">Last changed ${esc(dt(changed[changed.length-1]))}</span>`:''}
+    <button class="btn small noprint" onclick="empEditStart('${w.weekStart}')">✎ Change this week</button>
     ${w.sites.map(s=>ME.sites.some(x=>x.name===s)?`<button class="btn small noprint" onclick="openWeek(${js(s)},'${w.weekStart}')">Open ${esc(s)} pay week →</button>`:'').join('')}
   </div>`;
   if(hist.length) h+=`<details style="margin-top:8px"${document.getElementById('empRange').value==='week'?' open':''}><summary class="meta" style="cursor:pointer">History (${hist.length})</summary><ul class="hist">${hist.map(x=>`<li>${esc(x.n)}</li>`).join('')}</ul></details>`;
