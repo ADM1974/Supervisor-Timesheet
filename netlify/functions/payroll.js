@@ -12,6 +12,7 @@
 const S = require('./supervisor');
 const L = require('./leave-core');
 const { buildReportData, makeXlsx, makePdf } = require('./report');
+const C = require('./callout-pay');
 
 const PROC_RE = /Processed for payroll by ([^·]+?) on (\d{4}-\d{2}-\d{2} \d{2}:\d{2})/;
 const PROC_STRIP = /(\s*·\s*)?Processed for payroll by [^·]*/g;
@@ -345,6 +346,15 @@ async function loadWeek(token, site, ws) {
   return { rows: mine, week: shapeWeek(site, ws, we, mine, expected, leave), leave };
 }
 
+// ---- call-out pay: public holidays per site and hourly rates, for callout-pay.js ----
+async function calloutContext(token, from, to) {
+  const [sites, extra, workers] = await Promise.all([listByName(token, 'Sites'), listByName(token, 'PublicHolidays'), listByName(token, 'Workers')]);
+  const info = sites.map(it => ({ name: String((it.fields || {}).Title || '').trim(), holidayRegion: (it.fields || {}).HolidayRegion })).filter(x => x.name);
+  const holidayOf = await C.holidayLookup(info, extra, from, to).catch(() => () => '');
+  const rates = C.ratesFromWorkers(workers);
+  return { holidayOf, rateOf: name => rates[String(name || '').trim().toLowerCase()] || null };
+}
+
 async function createItem(token, fields) {
   const post = body => fetch(S.itemsUrl(), { method: 'POST', headers: { ...auth(token), 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: body }) });
   let r = await post(fields);
@@ -599,6 +609,11 @@ exports.handler = async (event) => {
         });
       const inRange = leave.filter(r => r.end >= from && r.start <= to);
       const weeks = personWeeks(mine, inRange).filter(w => w.weekEnd >= from && w.weekStart <= to);
+      if (weeks.length) {
+        const cx = await calloutContext(token, weeks[weeks.length - 1].weekStart, weeks[0].weekEnd);
+        const rate = cx.rateOf(info.name || who.name);
+        for (const w of weeks) w.callout = C.personCallouts(w.lines, { rate, holidayOf: cx.holidayOf });
+      }
       return reply(200, {
         ok: true, person: { ...info, name: info.name || who.name, email: who.email }, from, to, weeks,
         leave: inRange.filter(r => r.status !== 'Cancelled'),
@@ -675,6 +690,19 @@ exports.handler = async (event) => {
       return reply(200, { ok: true, list: data.list, listName: m.name, columns: m.columns, rows });
     }
     // ---- Sites & Staff lists: add a row (no id) or change one ----
+    // ---- Staff list: add the "HourlyRate" number column (call-out pay needs each tech's ordinary rate) ----
+    if (action === 'adminAddRateColumn') {
+      const m = await managedList(token, 'Staff');
+      if (m.columns.some(c => c.name === 'HourlyRate')) return reply(200, { ok: true, existed: true });
+      try {
+        await graphJson(token, `${m.base}/columns`, { method: 'POST', body: JSON.stringify({ name: 'HourlyRate', displayName: 'Hourly rate', description: 'Ordinary hourly rate ($), used for call-out pay', number: { decimalPlaces: 'two', minimum: 0 } }) });
+      } catch (e) {
+        console.warn('add HourlyRate column', e.message);
+        return reply(400, { ok: false, error: 'The app isn\'t allowed to add columns. In SharePoint, add a Number column named HourlyRate to the Workers list, then fill the rates in here.' });
+      }
+      console.log('payroll admin', who, 'added Workers.HourlyRate column');
+      return reply(200, { ok: true });
+    }
     if (action === 'adminSave') {
       const m = await managedList(token, String(data.list || ''));
       const id = String(data.id || '').trim();
@@ -715,6 +743,8 @@ exports.handler = async (event) => {
     if (action === 'week') {
       const [{ week }, allowanceKinds] = await Promise.all([loadWeek(token, site, ws), allowanceTypes(token).catch(() => ({}))]);
       const allowances = Object.keys(allowanceKinds).sort((a, b) => a.localeCompare(b));
+      const cx = await calloutContext(token, week.weekStart, week.weekEnd);
+      for (const p of week.people) p.callout = C.personCallouts(p.lines, { rate: cx.rateOf(p.name), holidayOf: cx.holidayOf, site });
       return reply(200, { ok: true, ...week, allowances, allowanceKinds });
     }
 
@@ -724,6 +754,9 @@ exports.handler = async (event) => {
       const approved = rows.filter(it => (it.fields || {}).Status === 'Approved');
       const rep = buildReportData(site, week.weekStart, week.weekEnd, approved);
       rep.allowSummary = allowanceSummary(approved, await allowanceTypes(token).catch(() => ({})));
+      const cx = await calloutContext(token, week.weekStart, week.weekEnd);
+      rep.callouts = week.people.map(p => ({ name: p.name, ...C.personCallouts(p.lines.filter(l => l.status === 'Approved'), { rate: cx.rateOf(p.name), holidayOf: cx.holidayOf, site }) }))
+        .filter(p => p.items.length || p.onCall.weeks);
       rep.leave = leave.filter(l => L.FINAL_OK.includes(l.status)).flatMap(l => l.days.map(d => ({ name: l.name, date: d.date, type: l.type, code: l.code, hours: d.hours })))
         .sort((a, b) => a.name.localeCompare(b.name) || a.date.localeCompare(b.date));
       const pdf = String(data.format) === 'pdf';

@@ -79,6 +79,26 @@ async function makeXlsx(rep) {
     sh.addRow(['TOTAL', '', ...al.cols.map(c => al.totals[c.name] || 0)]).font = { bold: true };
     sh.columns.forEach((c, i) => { c.width = i === 0 ? 24 : i === 1 ? 26 : 16; });
   }
+  if (rep.callouts && rep.callouts.length) {               // payroll page: call-out pay (Brisbane rules), with the working
+    const cs = wb.addWorksheet('Call-out pay');
+    const port = rep.callouts[0].port || '';
+    cs.addRow([`Call-out pay — ${rep.site}, ${rep.weekStart} to ${rep.weekEnd} (approved, ${port} rules: ${rep.callouts[0].contract || ''})`]).font = { bold: true, size: 14 };
+    cs.addRow(['Each call-out: the higher of actual hours at overtime rates (weekday 150% first 3 h then 200%, Sat 200%, Sun 250%, public holiday 300%) or 4 h at the ordinary rate. Plus the on-call fee for each week on the roster.']).font = { italic: true, color: { argb: 'FF667085' } };
+    cs.addRow([]);
+    cs.addRow(['Worker', 'Date', 'Day', 'Work order', 'Hours worked', 'Overtime-rate hours', 'Minimum hours', 'Paid on', 'Paid hours', 'Hourly rate', 'Amount', 'Working']).font = { bold: true };
+    let grand = 0, missing = false;
+    for (const p of rep.callouts) {
+      for (const i of p.items) cs.addRow([p.name, i.date, i.kindName + (i.holiday ? ' (' + i.holiday + ')' : ''), i.wo, i.hours, i.overtimeHours, i.minHours,
+        i.used === 'minimum' ? '4-hour minimum' : 'Actual hours', i.paidHours, p.rate, i.amount, i.steps.slice(1).join('  |  ')]);
+      if (p.onCall.weeks) cs.addRow([p.name, '', 'On-call week', '', null, null, null, 'On-call fee', null, null, p.onCall.fee, `On the on-call roster: $${p.onCall.feePerWeek} a week`]);
+      cs.addRow([`${p.name} — total to pay`, '', '', '', null, null, null, '', p.paidHours, p.rate, p.total, p.rate ? '' : 'No hourly rate set (Workers.HourlyRate): pay the paid hours at the ordinary rate' + (p.onCall.fee ? ` plus $${p.onCall.fee} on-call fee` : '')]).font = { bold: true };
+      cs.addRow([]);
+      if (p.total == null) missing = true; else grand += p.total;
+    }
+    cs.addRow(['TOTAL', '', '', '', null, null, null, '', null, null, Math.round(grand * 100) / 100, missing ? 'Leaves out people with no hourly rate' : '']).font = { bold: true, size: 12 };
+    cs.columns.forEach((c, i) => { c.width = [24, 12, 22, 18, 10, 12, 10, 16, 10, 10, 12, 90][i] || 14; });
+    for (const k of [10, 11]) cs.getColumn(k).numFmt = '$#,##0.00';
+  }
   if (rep.leave && rep.leave.length) {                     // payroll page: approved leave in the week
     const lv = wb.addWorksheet('Leave');
     lv.addRow([`Leave — ${rep.site}, ${rep.weekStart} to ${rep.weekEnd}`]).font = { bold: true, size: 14 };
@@ -123,6 +143,19 @@ async function makePdf(rep) {
       put(`${p.name}    ${a || 'no allowances'}${s ? '    shifts: ' + s : ''}`, font, 10, 14);
     }
     put(`Total: ${al.cols.map(c => `${al.totals[c.name]} × ${c.name}`).join(', ') || 'none'}`, bold, 10, 14);
+  }
+  if (rep.callouts && rep.callouts.length) {
+    y -= 10;
+    put(`Call-out pay (approved, ${rep.callouts[0].port || ''} rules)`, bold, 12);
+    const $ = n => '$' + (Math.round(n * 100) / 100).toFixed(2);
+    const plain = t => String(t).replace(/×/g, 'x').replace(/→/g, '->').replace(/[^\x20-\x7E]/g, '-');   // standard PDF fonts: plain ASCII
+    for (const p of rep.callouts) {
+      put(plain(`${p.name}    ${p.paidHours} h${p.rate ? ' x ' + $(p.rate) : ' (no hourly rate set)'}${p.onCall.fee ? '  +  on-call ' + $(p.onCall.fee) : ''}${p.total != null ? '  =  ' + $(p.total) : ''}`), bold, 10, 14);
+      for (const i of p.items) {
+        put(plain(`${i.date}  ${i.kindName}${i.holiday ? ' (' + i.holiday + ')' : ''}  ${i.wo || '-'}  ${i.hours} h worked  ->  ${i.paidHours} h${i.amount != null ? ' = ' + $(i.amount) : ''}`), font, 9, 28);
+        for (const st of i.steps.slice(1)) put(plain(st), font, 8, 40);
+      }
+    }
   }
   if (rep.leave && rep.leave.length) {
     y -= 10;

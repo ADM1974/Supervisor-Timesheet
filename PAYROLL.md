@@ -33,6 +33,23 @@
   - a table with one row per person and one column per allowance. Each cell shows how many, plus which days ("Mon · Wed · Thu ×2"); a weekly allowance shows ✓. There's a total row at the bottom.
 
   Only approved lines are counted. Tick **Include not yet approved** to see the rest as "+n waiting". Processed people are grey. Click a name to jump to their lines. **Print** prints the table, and the Excel download has the same table on an **Allowances** sheet (the PDF has a short list). An allowance's kind comes from its **Frequency** in the Allowances list.
+- **Call-out pay (Brisbane only).** Payroll doesn't have to work out which call-out rate applies: the page does it. Only **call-out jobs** count, meaning lines ticked **Call-out** (on call). A **Call-Out - Working Hours** tick is ordinary time and isn't included. The rules come from the employment contract, cl. 10.3, 11.5 and 11.6:
+  - Each call-out is paid the higher of:
+    - its actual hours at overtime rates: weekday 150% for the first 3 h, then 200%; Saturday 200%; Sunday 250%; public holiday 300%; or
+    - 4 h at the ordinary hourly rate.
+  - The **on-call fee** is $205 for each week the tech has the weekly **On call** allowance, whether or not they're called out.
+  - Each call-out line is one call-out with its own minimum, and the line's date decides the day.
+  - Public holidays come from the same calendar as the timesheet, so Brisbane gets QLD holidays.
+
+  Where it shows:
+  - **On each call-out line:** a blue "$… call-out pay" tag.
+  - **Under the person's lines:** a **📟 Call-out pay** box with one row per call-out. Each row shows the day, the work order, the hours worked, whether the 4-hour minimum or the actual hours applied, and the working, for example "1.0 h × 250% = 2.5 h = $140.00" against "Minimum 4 h = $224.00". The box ends with the on-call fee and the **total to add to their pay**.
+  - **Next to the person's name** in the list: the total.
+  - **In the Allowances view:** a **Call-out pay** table for the site.
+  - **On the Employees tab:** the same box in each week.
+  - **In the Excel download:** a **Call-out pay** sheet, one row per call-out with its working. The PDF has a short version.
+
+  Only approved lines are counted. A call-out still waiting is listed in amber but left out of the total. The dollars use each tech's **HourlyRate** from the Workers list, which you enter on the **Sites & staff** tab (Staff). If the column isn't there yet, that tab offers **+ Add the Hourly rate column**. If SharePoint refuses, add a Number column named `HourlyRate` to Workers yourself. With no rate, the pay is shown in hours at the ordinary rate. Other ports have different allowances, so call-outs at other sites are flagged but not worked out. A port is added in `netlify/functions/callout-pay.js` (`RULES_BY_SITE`).
 - **Download Excel or PDF.** These hold the week's approved hours, in the same layout as the automatic payroll email. Approved leave is included too: a **Leave** sheet in Excel, and a Leave section in the PDF.
 - **Process as you go.** You can process at three levels:
   - **Each line** has a tick box: tick it when you've processed that line.
