@@ -466,14 +466,15 @@ function amendCardHtml(g){
       return `<div class="amendrow" data-id="${esc(String(l.id||''))}">
         <div class="ln">
           <input class="amwo" value="${esc(l.wo||'')}" placeholder="Work order">
-          <input class="amhr" type="number" step="0.25" min="0" max="24" inputmode="decimal" value="${esc(l.hr!=null?l.hr:'')}">
+          <input class="amhr" type="number" step="0.25" min="0" max="24" inputmode="decimal" value="${esc(l.hr!=null?l.hr:'')}" oninput="amendRecalcDay(this)">
           <button class="amdel" onclick="toggleRemove(this)" title="Remove line">✕</button>
         </div>
         <input class="amcomment" value="${esc(l.comment||'')}" placeholder="Comment (optional)">
         ${(l.jobs||[]).length?`<div class="lncomment">${jobTags(l).replace(/class="cotag"/g,'class="cotag" style="margin-left:0;margin-right:6px"')}</div>`:''}
       </div>`;
     }).join('');
-    return `<div class="dayrow">${dayHead(d)}${lines}</div>`;
+    const sub=(d.lines||[]).filter(l=>!l.allow).reduce((s,l)=>s+(Number(l.hr)||0),0);   // live day total (allowances carry no hours)
+    return `<div class="dayrow">${dayHead(d)}${lines}<div class="daysub"><span>Day total</span><span class="hr amdaytot">${fmtHr(sub)}</span></div></div>`;
   }).join('');
   return `<div class="card amending" id="card-${esc(g.key)}">
     <div class="hd"><div><div class="who">${esc(g.name)} — ${g.approved?'editing (approved)':'amending'}</div>
@@ -493,7 +494,14 @@ function amendCardHtml(g){
 }
 function startAmend(key){ AMEND_KEY=key; renderApprovals(); const c=document.getElementById('card-'+cssId(key)); if(c) c.scrollIntoView({block:'center'}); }
 function cancelAmend(){ AMEND_KEY=null; renderApprovals(); }
-function toggleRemove(btn){ const row=btn.closest('.amendrow'); if(row) row.classList.toggle('removed'); }
+function toggleRemove(btn){ const row=btn.closest('.amendrow'); if(!row) return; row.classList.toggle('removed'); const day=row.closest('.dayrow'); const anyHr=day&&day.querySelector('.amhr'); if(anyHr) amendRecalcDay(anyHr); }
+// Live "Day total" in the amend editor: sum the kept (not removed) hour inputs within a day.
+function amendRecalcDay(el){
+  const day=el.closest('.dayrow'); if(!day) return;
+  let sum=0;
+  day.querySelectorAll('.amendrow:not(.removed) .amhr').forEach(inp=>{ const v=parseFloat(inp.value); if(!isNaN(v)) sum+=v; });
+  const out=day.querySelector('.amdaytot'); if(out) out.textContent=fmtHr(sum);
+}
 async function saveAmend(key){
   const g=GROUPS.find(x=>x.key===key); if(!g) return;
   const card=document.getElementById('card-'+cssId(key)); if(!card) return;
@@ -719,7 +727,7 @@ function tickCountdown(){
 setInterval(tickCountdown,30000);
 
 /* Version badge (shown on every screen) + always-check-for-updates on load */
-const APP_VERSION='1.8';
+const APP_VERSION='1.9';
 document.getElementById('verbadge').textContent='v'+APP_VERSION;
 document.getElementById('signinVer').textContent='Version '+APP_VERSION;
 

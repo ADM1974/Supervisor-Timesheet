@@ -1,5 +1,9 @@
 Timesheet Approvals (Supervisor app) — VERSION 4.0  (2026-10-15)
 
+v1.9 (2026-12-09): the Amend/edit screen now shows a live "Day total" under each
+day that updates as you type or remove hours, so a supervisor can see each day's
+hours while editing. UI only — no change to the save payload or backend.
+
 v1.8 (2026-12-09): supervisors can AMEND AN ALREADY-APPROVED, NOT-YET-PAID week in
 place — no more reject-and-resubmit when a week was approved before an error was
 spotted. The approvals screen now has a second section, "Approved — not yet paid
