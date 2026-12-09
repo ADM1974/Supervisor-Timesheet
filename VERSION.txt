@@ -1,5 +1,26 @@
 Timesheet Approvals (Supervisor app) — VERSION 4.0  (2026-10-15)
 
+v1.8 (2026-12-09): supervisors can AMEND AN ALREADY-APPROVED, NOT-YET-PAID week in
+place — no more reject-and-resubmit when a week was approved before an error was
+spotted. The approvals screen now has a second section, "Approved — not yet paid
+(tap to amend)", listing each approved person-week with an Amend button only (no
+Approve/Reject). Amending keeps the week Approved (the supervisor is the approver):
+it writes only the changed hours / work order / comment, appends "Amended by <you>
+on <date>" to the row's Notes, and does NOT touch ApprovedBy/ApprovedDate or revert
+to Submitted. Lines already marked "Processed for payroll by …" stay LOCKED and are
+never shown or editable. The existing Submitted → amend-&-approve flow is unchanged.
+  - supervisor.js: new getApprovedUnprocessedForSites(token, sites) (Approved rows
+    for the sites, minus processed) + isProcessedRow(fields) helper. (The existing
+    getApprovedForSites(token, sites, weekStart, weekEnd) used by report.js is left
+    as-is, hence the distinct name.)
+  - amend.js: also loads approved-unprocessed rows, tracks which ids were approved,
+    and for those edits in place (changed fields + note, Status stays Approved)
+    instead of re-approving; over-contract / senior logic still applies only to the
+    Submitted path.
+  - pending.js: returns approvedGroups alongside groups (same shape, approved:true,
+    processed excluded); grouping factored into a shared buildGroups helper.
+  - No new SharePoint column — reuses Hours / WorkOrder / Comment / Notes / Status.
+
 v1.6 (2026-11-04): new PAYROLL page at /payroll (payroll.html + netlify/functions/payroll.js)
 for payroll staff — every site's pay week at a glance, outstanding people with ready-made
 chase emails, corrections to approved lines (stamped on Notes), Excel/PDF downloads with

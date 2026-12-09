@@ -9,7 +9,13 @@
 //
 // Over contract (after the changes): as decide.js — a supervisor's save keeps the week
 // Submitted, "awaiting senior approval"; the senior approver's save approves it.
-const { getAppToken, validateSupervisorToken, getSupervisorSites, getSubmittedForSites, updateItem, deleteItem, ownsRow, overContract, mayApproveOwn, weekRunning, getSitesDetailed } = require('./supervisor');
+// Approved weeks: a worker's week that is already Approved but NOT yet processed for payroll
+// can also be amended in place (fix hours / work order / comment, remove a line). The week stays
+// Approved — the supervisor is the approver — and a "Amended by … on …" note is appended; we do
+// NOT revert it to Submitted and do NOT touch ApprovedBy/ApprovedDate. Rows already marked
+// "Processed for payroll by …" are excluded (locked forever). The existing Submitted amend &
+// approve flow below is unchanged.
+const { getAppToken, validateSupervisorToken, getSupervisorSites, getSubmittedForSites, getApprovedUnprocessedForSites, updateItem, deleteItem, ownsRow, overContract, mayApproveOwn, weekRunning, getSitesDetailed } = require('./supervisor');
 
 exports.handler = async (event) => {
   const headers = { 'Content-Type': 'application/json' };
@@ -32,10 +38,18 @@ exports.handler = async (event) => {
     const sites = await getSupervisorSites(token, user.email);
     if (!sites.length) return { statusCode: 403, headers, body: JSON.stringify({ ok: false, error: 'no sites' }) };
 
-    const rows = await getSubmittedForSites(token, sites);
+    const [rows, apprRows] = await Promise.all([getSubmittedForSites(token, sites), getApprovedUnprocessedForSites(token, sites)]);
     const detailed = await getSitesDetailed(token);                  // site close days → the "running" week boundary
     const selfOk = await mayApproveOwn(token, user.email);           // testing switch (Settings: SelfApprove)
-    const allowed = new Map(rows.filter(it => selfOk || !ownsRow(it.fields, user)).map(it => [String(it.id), it]));
+    const mayTouch = it => selfOk || !ownsRow(it.fields, user);      // nobody amends their own sheet (unless SelfApprove)
+    const allowed = new Map(rows.filter(mayTouch).map(it => [String(it.id), it]));
+    const wasApproved = new Set();                                   // ids that came from the approved-unprocessed fetch
+    for (const it of apprRows) {
+      const id = String(it.id);
+      if (!mayTouch(it) || allowed.has(id)) continue;                // dedupe: a Submitted row wins (it still needs approving)
+      allowed.set(id, it);
+      wasApproved.add(id);
+    }
     const targets = ids.filter(id => allowed.has(id));
     if (!targets.length) return bad('nothing to update');
     // Amend saves straight to Approved, so (like Approve) only once the pay week has reached its last day
@@ -50,12 +64,16 @@ exports.handler = async (event) => {
       const h = edits[id] && edits[id].hr != null ? parseFloat(edits[id].hr) : NaN;
       return !isNaN(h) && h >= 0 && h <= 24 ? h : (Number((it.fields || {}).Hours) || 0);
     };
-    const oc = await overContract(token, user, rows, targets, newHours);
+    // Over-contract / senior-approval logic applies ONLY to the Submitted → Approved path.
+    // An already-Approved week is past its close day and has been signed off, so it never holds.
+    const subTargets = targets.filter(id => !wasApproved.has(id));
+    const oc = await overContract(token, user, rows, subTargets, newHours);
     const hold = oc.overBy > 0 && !oc.senior;
     if (hold && oc.held) return bad('This week is over contract and is waiting for the senior approver.');
     const heldNote = hold ? ` — ${oc.overBy} h over the ${oc.contract} h contract, awaiting senior approval` : '';
     const overNote = !hold && oc.overBy > 0 ? ` (incl. ${oc.overBy} h over the ${oc.contract} h contract)` : '';
-    let approved = 0, removedCount = 0;
+    const r2 = n => Math.round(n * 100) / 100;
+    let approved = 0, amended = 0, removedCount = 0;
 
     for (const id of targets) {
       const f = allowed.get(id).fields || {};
@@ -64,8 +82,36 @@ exports.handler = async (event) => {
         continue;
       }
       const e = edits[id] || {};
-      const changed = (e.hr != null) || (e.wo != null) || (e.comment != null);
       const prev = String(f.Notes || '').trim();
+
+      // ---- already-Approved line: edit in place, keep it Approved, stamp "Amended by …" ----
+      if (wasApproved.has(id)) {
+        const upd = {};
+        if (e.hr != null) { const h = parseFloat(e.hr); if (!isNaN(h) && h >= 0 && h <= 24 && r2(h) !== r2(Number(f.Hours) || 0)) upd.Hours = r2(h); }
+        if (e.wo != null) { const wo = String(e.wo).trim().slice(0, 200); if (wo !== String(f.WorkOrder || '').trim()) upd.WorkOrder = wo; }
+        if (e.comment != null) { const c = String(e.comment).trim().slice(0, 500); if (c !== String(f.Comment || '').trim()) upd.Comment = c; }
+        if (!Object.keys(upd).length) continue;                     // nothing actually changed — leave the approved row untouched
+        const stamp = 'Amended by ' + who + ' on ' + when + (supNote ? ' · ' + supNote : '');
+        upd.Notes = prev ? (prev + ' · ' + stamp) : stamp;
+        upd.Status = 'Approved';                                    // keep it approved; do NOT set ApprovedBy/ApprovedDate
+        try {
+          try { await updateItem(token, id, upd); }
+          catch (err) {
+            if (!(upd.Comment && upd.Comment.length > 255 && /^graph update 400\b/.test(String(err.message)))) throw err;
+            await updateItem(token, id, { ...upd, Comment: upd.Comment.slice(0, 255) });
+          }
+        } catch (err) {
+          const { Comment, ...rest } = upd;                         // optional Comment column may not exist — keep the rest
+          if (Comment == null) throw err;
+          console.warn('amend(approved): full update failed, retrying without Comment —', err.message);
+          await updateItem(token, id, rest);
+        }
+        amended++;
+        continue;
+      }
+
+      // ---- Submitted line: amend & approve (unchanged behavior) ----
+      const changed = (e.hr != null) || (e.wo != null) || (e.comment != null);
       const stamp = (hold ? (changed ? 'Amended, Supervisor OK' : 'Supervisor OK') : (changed ? 'Amended & approved' : 'Approved'))
         + ' by ' + who + ' on ' + when + overNote + heldNote + (supNote ? ' · ' + supNote : '');
       const notes = prev ? (prev + ' · ' + stamp) : stamp;
@@ -94,7 +140,7 @@ exports.handler = async (event) => {
       approved++;
     }
 
-    return { statusCode: 200, headers, body: JSON.stringify({ ok: true, approved: hold ? 0 : approved, held: hold ? approved : 0, overBy: oc.overBy, removed: removedCount }) };
+    return { statusCode: 200, headers, body: JSON.stringify({ ok: true, approved: hold ? 0 : approved, held: hold ? approved : 0, amended, overBy: oc.overBy, removed: removedCount }) };
   } catch (err) {
     console.error(err);
     return { statusCode: 502, headers, body: JSON.stringify({ ok: false, error: 'server' }) };

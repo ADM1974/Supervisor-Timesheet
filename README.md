@@ -10,6 +10,15 @@ so the pay run isn't held up: edit each line's hours / work order / comment,
 remove a line, add a note, then **Save & approve** sets the whole week to
 `Approved` in one step. Backed by `netlify/functions/amend.js`.
 
+A week that was **already approved** but hasn't been paid yet can still be fixed.
+Below the pending list there's an **"Approved — not yet paid (tap to amend)"**
+section: tap **Amend**, change the lines, then **Save changes**. The week **stays
+`Approved`** (the supervisor is the approver) — only the changed fields are written
+and `"Amended by <you> on <date>"` is appended to `Notes`; `ApprovedBy`/`ApprovedDate`
+are untouched and it is **not** reverted to `Submitted`. Once a week has been
+**processed for payroll** its lines are **locked for good** — they don't appear in
+this section and can't be edited.
+
 **Manage contractors & codes** lets any supervisor add a contractor and have the
 app auto-generate a unique **access code** for the green app (issue a fresh code,
 deactivate/reactivate too) — no hand-editing the Contractors list. Backed by
@@ -91,6 +100,10 @@ Redeploy after setting them.
 - **Amend** → tap Amend on a card, change a line's hours, remove a line, add a
   note, then **Save & approve** → confirm the row is `Approved` with the edited
   hours and an "Amended & approved by …" entry in `Notes`.
+- **Amend an approved week** → in "Approved — not yet paid", tap Amend, change a
+  line, then **Save changes** → confirm the row is still `Approved` (same
+  `ApprovedBy`/`ApprovedDate`) with an "Amended by …" entry in `Notes`. A line
+  whose `Notes` says "Processed for payroll by …" should not appear here at all.
 
 ## Notes
 - **Identity is verified server-side** and approvals are re-checked against the
