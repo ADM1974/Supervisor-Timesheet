@@ -257,6 +257,28 @@ async function getApprovedForSites(token, siteNames, weekStart, weekEnd) {
   });
 }
 
+// A row marked "Processed for payroll by … on …" in its Notes is locked for pay and must
+// never be edited again (canonical marker, matching payroll.js PROC_RE).
+const PROC_RE = /Processed for payroll by ([^·]+?) on (\d{4}-\d{2}-\d{2} \d{2}:\d{2})/;
+function isProcessedRow(fields) { return PROC_RE.test(String((fields || {}).Notes || '')); }
+
+// All Approved-but-NOT-yet-processed Timesheets rows whose Site is one of the supervisor's
+// sites. Mirrors getSubmittedForSites (Status filter + local Site filter) but for Approved,
+// and drops rows already marked processed for payroll — those stay locked forever. Used by
+// the amend flow so a supervisor can still fix an approved, not-yet-paid week in place.
+// (Distinct from getApprovedForSites above, which takes a week range and is used by report.js.)
+async function getApprovedUnprocessedForSites(token, siteNames) {
+  const wanted = new Set((siteNames || []).map(s => String(s).trim()));
+  if (!wanted.size) return [];
+  const url = `${itemsUrl()}?expand=fields&$top=999&$filter=fields/Status eq 'Approved'`;
+  const r = await fetch(url, { headers: { Authorization: 'Bearer ' + token, Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' } });
+  if (!r.ok) throw new Error('graph approved ' + r.status + ' ' + (await r.text()));
+  return ((await r.json()).value || []).filter(it => {
+    const f = it.fields || {};
+    return wanted.has(String(f.Site || '').trim()) && !isProcessedRow(f);
+  });
+}
+
 // Today in NZ + its day-of-week (0=Sun..6=Sat).
 function nzToday() {
   const s = new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Auckland', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
@@ -418,6 +440,8 @@ exports.itemsUrl = itemsUrl;
 exports.graphBase = graphBase;
 exports.getSitesDetailed = getSitesDetailed;
 exports.getApprovedForSites = getApprovedForSites;
+exports.getApprovedUnprocessedForSites = getApprovedUnprocessedForSites;
+exports.isProcessedRow = isProcessedRow;
 exports.nzToday = nzToday;
 exports.weekForClose = weekForClose;
 exports.isSenior = isSenior;

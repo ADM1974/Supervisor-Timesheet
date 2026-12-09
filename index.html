@@ -270,7 +270,9 @@ async function loadPending(){
     if(!data.ok) throw new Error('load');
     SITES=data.sites||[];
     WO_SITES=data.woSites||[];
-    GROUPS=data.groups||[];
+    // Submitted "to approve" cards + Approved "not yet paid" cards (g.approved=true) share GROUPS
+    // so startAmend / saveAmend work for both; renderApprovals shows them in two sections.
+    GROUPS=(data.groups||[]).concat(data.approvedGroups||[]);
     renderApprovals();
     setCountdown(data.nextSend);
   }catch(e){ document.getElementById('cards').innerHTML='<div class="loading">Couldn’t load approvals — check signal.</div>'; }
@@ -340,23 +342,32 @@ function renderApprovals(){
     wrap.innerHTML=`<div class="empty"><div class="big">🏗️</div>No sites are linked to <b>${esc(userEmail||'your account')}</b> yet.<br><br>On the Sites list, set <b>ManagerName</b> so it forms this email (first-initial.surname@ael.co), or add a <b>ManagerEmail</b> column with this exact address.</div>`;
     return;
   }
-  if(!GROUPS.length){
-    wrap.innerHTML=`<div class="empty"><div class="big">✅</div>All caught up — no timesheets waiting.</div>`;
+  // Submitted cards = the pending "to approve" list; approved cards = "not yet paid", shown in
+  // their own section below (tap to amend; no Approve/Reject).
+  const pend=GROUPS.filter(g=>!g.approved);
+  const appr=GROUPS.filter(g=>g.approved);
+  const apprHtml=appr.length
+    ? `<div class="sh" style="margin-top:18px">Approved — not yet paid <span style="font-weight:500;font-size:12px;color:var(--muted)">(tap to amend)</span></div>`
+      +`<div class="meta" style="margin:0 2px 8px">Already approved and waiting for the next pay run. You can still fix them until they’re processed for payroll.</div>`
+      +appr.map(cardHtml).join('')
+    : '';
+  if(!pend.length){
+    wrap.innerHTML=(appr.length?'':`<div class="empty"><div class="big">✅</div>All caught up — no timesheets waiting.</div>`)+apprHtml;
     return;
   }
   // One site: plain list. Several: a roll-up per site (tap to open), showing how many
   // timesheets are waiting and their hours. Open/closed is remembered on this device.
   const bySite={};
-  for(const g of GROUPS){ const k=g.site||'No site'; (bySite[k]=bySite[k]||[]).push(g); }
+  for(const g of pend){ const k=g.site||'No site'; (bySite[k]=bySite[k]||[]).push(g); }
   const keys=[...new Set([...SITES,...Object.keys(bySite)])].sort((a,b)=>a.localeCompare(b));
-  if(keys.length<2){ wrap.innerHTML=GROUPS.map(cardHtml).join(''); return; }
+  if(keys.length<2){ wrap.innerHTML=pend.map(cardHtml).join('')+apprHtml; return; }
   wrap.innerHTML=keys.map(k=>{
     const gs=bySite[k]||[];
     if(!gs.length) return `<details class="siteroll none" onclick="event.preventDefault()"><summary><span class="sn">${esc(k)}</span><span class="sc">nothing waiting</span></summary></details>`;
     const hrs=gs.reduce((s,g)=>s+(Number(g.total)||0),0);
     const open=OPEN_SITES.has(k) || gs.some(g=>g.key===AMEND_KEY);
     return `<details class="siteroll" data-site="${esc(k)}" ${open?'open':''} ontoggle="siteToggle(this)"><summary><span class="sn">${esc(k)}</span><span class="sc">${gs.length} waiting · ${fmtHr(hrs)}</span></summary>${gs.map(cardHtml).join('')}</details>`;
-  }).join('');
+  }).join('')+apprHtml;
 }
 let OPEN_SITES=new Set((()=>{ try{ return JSON.parse(localStorage.getItem('openSites')||'[]'); }catch(_){ return []; } })());
 function siteToggle(el){
@@ -385,11 +396,13 @@ function cardHtml(g){
       </div>
       <div class="gtot">${fmtHr(g.total)}</div>
     </div>
-    ${contractNote(g)}
+    ${g.approved?'':contractNote(g)}
     ${g.resent?`<div class="ocnote held">↩ Re-sent after being sent back${g.resentWhy?' (you said: “'+esc(g.resentWhy)+'”)':''}</div>`:''}
     ${days}
-    ${g.running&&g.key!==REJECT_KEY?`<div class="ocnote">📅 This week is still running – you can approve it from <b>${esc(dayLabel(g.weekEnd))}</b>, its last day. To fix a day now, use <b>Reject</b> and tick only that day.</div>`:''}
-    ${g.key===REJECT_KEY?rejectBoxHtml(g):`<div class="acts">
+    ${!g.approved&&g.running&&g.key!==REJECT_KEY?`<div class="ocnote">📅 This week is still running – you can approve it from <b>${esc(dayLabel(g.weekEnd))}</b>, its last day. To fix a day now, use <b>Reject</b> and tick only that day.</div>`:''}
+    ${g.approved
+      ? `<div class="acts"><button class="amendbtn" onclick="startAmend('${esc(g.key)}')">Amend</button></div>`
+      : g.key===REJECT_KEY?rejectBoxHtml(g):`<div class="acts">
       ${g.running
         ? ''
         : g.held && !g.canSenior
@@ -463,17 +476,17 @@ function amendCardHtml(g){
     return `<div class="dayrow">${dayHead(d)}${lines}</div>`;
   }).join('');
   return `<div class="card amending" id="card-${esc(g.key)}">
-    <div class="hd"><div><div class="who">${esc(g.name)} — amending</div>
+    <div class="hd"><div><div class="who">${esc(g.name)} — ${g.approved?'editing (approved)':'amending'}</div>
       <div class="sub">${esc(g.site||'')}${g.weekStart?' · '+esc(weekRange(g.weekStart)):''}</div></div></div>
-    ${contractNote(g)}
-    <div class="meta" style="margin:2px 0 8px">Change the hours or work order, or tap ✕ to remove a line, then Save &amp; approve.</div>
+    ${g.approved?'':contractNote(g)}
+    <div class="meta" style="margin:2px 0 8px">Change the hours or work order, or tap ✕ to remove a line, then ${g.approved?'Save changes':'Save &amp; approve'}.${g.approved?' This week is already approved — it stays approved.':''}</div>
     ${days}
     <div class="amnote">
       <label>Your note (optional)</label>
       <textarea class="amsupnote" rows="2" placeholder="e.g. Adjusted Tuesday to 8h per site log"></textarea>
     </div>
     <div class="acts">
-      <button class="approve" onclick="saveAmend('${esc(g.key)}')">Save &amp; approve</button>
+      <button class="approve" onclick="saveAmend('${esc(g.key)}')">${g.approved?'Save changes':'Save &amp; approve'}</button>
       <button class="reject" onclick="cancelAmend()">Cancel</button>
     </div>
   </div>`;
@@ -493,7 +506,7 @@ async function saveAmend(key){
     edits[id]={ hr: hr?hr.value:'', wo: wo?wo.value:'', comment: cmt?cmt.value:'' };
   });
   const noteEl=card.querySelector('.amsupnote'); const note=noteEl?noteEl.value.trim():'';
-  if(!confirm('Save your changes and approve '+g.name+'’s timesheet?')) return;
+  if(!confirm(g.approved?('Save your changes to '+g.name+'’s timesheet?'):('Save your changes and approve '+g.name+'’s timesheet?'))) return;
   const btns=card.querySelectorAll('.acts button'); btns.forEach(b=>b.disabled=true);
   try{
     const res=await api('/.netlify/functions/amend',{ ids:g.ids, edits, removedIds, note });
@@ -503,6 +516,7 @@ async function saveAmend(key){
     AMEND_KEY=null;
     const rm=data.removed?(' · '+data.removed+' line'+(data.removed===1?'':'s')+' removed'):'';
     if(data.held){ toast(`Saved — ${g.name}’s week is ${fmtHr(data.overBy)} over contract, sent to the senior approver${rm}`); await loadPending(); return; }
+    if(g.approved){ toast('Saved changes to '+g.name+rm); await loadPending(); return; }   // stays approved, reload so the card shows the new values
     GROUPS=GROUPS.filter(x=>x.key!==key);
     renderApprovals();
     toast('Amended & approved '+g.name+rm);
@@ -705,7 +719,7 @@ function tickCountdown(){
 setInterval(tickCountdown,30000);
 
 /* Version badge (shown on every screen) + always-check-for-updates on load */
-const APP_VERSION='1.7';
+const APP_VERSION='1.8';
 document.getElementById('verbadge').textContent='v'+APP_VERSION;
 document.getElementById('signinVer').textContent='Version '+APP_VERSION;
 
